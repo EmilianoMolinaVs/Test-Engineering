@@ -8,8 +8,6 @@
 {"Function":"i2c_scan"}
 {"Function":"init_i2c"}
 {"Function":"read_i2c"}
-
-
  */
 
 // ==== LIBRERIAS ====
