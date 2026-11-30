@@ -2,10 +2,8 @@
  * Firmware testbench MPU6050 en Pulsar C6 (ESP32-C6)
  * Control dual por USB Serial nativo o UART1 (PagWeb) mediante JSON delimitado por '\n'
 
-
-
 {"Function":"ping"}
-{"Function":"i2c_scan"}
+{"Function":"scan_i2c"}
 {"Function":"init_i2c"}
 {"Function":"read_i2c"}
  */
@@ -109,8 +107,7 @@ void handlePing() {
 
 void handleI2cScan() {
   sendJSON.clear();
-  sendJSON["Function"] = "i2c_scan";
-  sendJSON["status"] = "ok";
+  sendJSON["Function"] = "scan_i2c";
 
   JsonArray devices = sendJSON.createNestedArray("devices");
   uint8_t count = 0;
@@ -129,8 +126,14 @@ void handleI2cScan() {
     }
   }
 
+  sendJSON["Result"] = mpuFound ? "OK" : "error";
   sendJSON["count"] = count;
   sendJSON["mpu_found"] = mpuFound;
+
+  if (!mpuFound) {
+    sendJSON["msg"] = "MPU6050 (0x68) not found";
+  }
+
   sendResponse(sendJSON);
 }
 
@@ -151,7 +154,7 @@ void handleInitMpu() {
 
   sendJSON.clear();
   sendJSON["Function"] = "init_i2c";
-  sendJSON["status"] = "ok";
+  sendJSON["Result"] = "OK";
   sendJSON["addr"] = "0x68";
   sendJSON["accel_range"] = accelRangeToStr(mpu.getAccelerometerRange());
   sendJSON["gyro_range"] = gyroRangeToStr(mpu.getGyroRange());
@@ -208,7 +211,7 @@ void processCommand(const String &rawLine) {
 
   if (strcmp(func, "ping") == 0) {
     handlePing();
-  } else if (strcmp(func, "i2c_scan") == 0) {
+  } else if (strcmp(func, "scan_i2c") == 0) {
     handleI2cScan();
   } else if (strcmp(func, "init_i2c") == 0) {
     handleInitMpu();
