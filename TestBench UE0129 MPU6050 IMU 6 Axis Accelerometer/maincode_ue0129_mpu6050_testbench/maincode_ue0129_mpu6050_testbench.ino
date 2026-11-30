@@ -5,7 +5,7 @@
 {"Function":"ping"}
 {"Function":"scan_i2c"}
 {"Function":"init_i2c"}
-{"Function":"read_i2c"}
+{"Function":"read_i2c", "stream": true}
  */
 
 // ==== LIBRERIAS ====
