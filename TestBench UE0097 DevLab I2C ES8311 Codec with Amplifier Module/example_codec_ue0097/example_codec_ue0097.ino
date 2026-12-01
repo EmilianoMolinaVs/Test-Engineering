@@ -1,24 +1,30 @@
+/*
+Este firmware ejemplo para el codec funciona en pulsar c5 para toma de datos de microfono y 
+salida de audio i2s hacia el amplificador para escuchar por el speaker. 
+*/
+
+
 #include <Arduino.h>
 #include <Wire.h>
 #include <ESP_I2S.h>
 #include <cmath>
 
 // Pines Pulsar C5
-constexpr int SDA_PIN  = 1;   // QWIIC SDA
-constexpr int SCL_PIN  = 6;   // QWIIC SCL
+constexpr int SDA_PIN = 1;    // QWIIC SDA
+constexpr int SCL_PIN = 6;    // QWIIC SCL
 constexpr int BCLK_PIN = 27;  // J20 GPIO27: ES8311 SCLK/BCLK
-constexpr int WS_PIN   = 7;   // J20 GPIO7:  ES8311 LRCK/WS
+constexpr int WS_PIN = 7;     // J20 GPIO7:  ES8311 LRCK/WS
 constexpr int DOUT_PIN = 24;  // D6/GPIO24:  ES8311 ASDOUT -> ESP32 I2S RX
-constexpr int DIN_PIN  = 26;  // D12/GPIO26: ESP32 I2S TX  -> ES8311 DSDIN
+constexpr int DIN_PIN = 26;   // D12/GPIO26: ESP32 I2S TX  -> ES8311 DSDIN
 constexpr int MCLK_PIN = 10;  // J20 GPIO10: ES8311 MCLK (256 x fs)
 
 // true = tono senoidal 440 Hz para probar speaker | false = loopback micrófono -> speaker
-constexpr bool PLAY_TEST_TONE = false;
+constexpr bool PLAY_TEST_TONE = true;
 
-constexpr uint8_t  ES8311_ADDR       = 0x18;
-constexpr uint32_t SAMPLE_RATE       = 16000;
-constexpr size_t   SAMPLES_PER_BLOCK = 256;  // 128 pares estéreo (8 ms)
-constexpr float    TWO_PI_F          = 6.2831853f;
+constexpr uint8_t ES8311_ADDR = 0x18;
+constexpr uint32_t SAMPLE_RATE = 16000;
+constexpr size_t SAMPLES_PER_BLOCK = 256;  // 128 pares estéreo (8 ms)
+constexpr float TWO_PI_F = 6.2831853f;
 
 I2SClass i2s;
 int16_t rxBuffer[SAMPLES_PER_BLOCK];
@@ -72,10 +78,10 @@ bool es8311InitFullDuplex() {
   es8311WriteReg(0x01, 0x3F);                     // Relojes MCLK, BCLK, ADC y DAC ON
   es8311WriteReg(0x0D, 0x01);                     // Sección analógica / VMID ON
   delay(50);
-  es8311WriteReg(0x0E, 0x02);                     // PGA analógico y ADC ON
+  es8311WriteReg(0x0E, 0x02);  // PGA analógico y ADC ON
   es8311WriteReg(0x0F, 0x00);
-  es8311WriteReg(0x12, 0x00);                     // Encender DAC interno
-  es8311WriteReg(0x13, 0x10);                     // Habilitar driver de salida OUTP/OUTN
+  es8311WriteReg(0x12, 0x00);  // Encender DAC interno
+  es8311WriteReg(0x13, 0x10);  // Habilitar driver de salida OUTP/OUTN
 
   // 6. Configuración ADC (micrófono)
   es8311WriteReg(0x14, 0x1A);  // Mic analógico MIC1, PGA = 30 dB
@@ -86,15 +92,15 @@ bool es8311InitFullDuplex() {
   es8311WriteReg(0x1C, 0x6A);
 
   // 7. Configuración DAC (speaker) - CLAVE PARA ESCUCHAR AUDIO
-  es8311WriteReg(0x31, 0x00);  // Quitar mute digital del DAC
-  es8311WriteReg(0x32, 0xA8);  // Volumen DAC (~ -11.5 dB; rango seguro: 0x90..0xBF)
-  es8311WriteReg(0x37, 0x08);  // Rampa suave de volumen DAC
+  es8311WriteReg(0x31, 0x60);  // Quitar mute digital del DAC
+  es8311WriteReg(0x32, 0xB0);  // Volumen DAC (~ -11.5 dB; rango seguro: 0x90..0xBF)
+  es8311WriteReg(0x37, 0x48);  // Rampa suave de volumen DAC
 
   return true;
 }
 
 void dumpRegs() {
-  const uint8_t regs[] = {0x00, 0x01, 0x09, 0x0A, 0x12, 0x13, 0x31, 0x32};
+  const uint8_t regs[] = { 0x00, 0x01, 0x09, 0x0A, 0x12, 0x13, 0x31, 0x32 };
   Serial.print("Readback -> ");
   for (uint8_t r : regs) {
     Serial.printf("0x%02X:%02X ", r, es8311ReadReg(r));
@@ -108,8 +114,8 @@ void fillTestTone(int16_t* buf, size_t samples) {
   constexpr float phaseStep = TWO_PI_F * freq / SAMPLE_RATE;
 
   for (size_t i = 0; i + 1 < samples; i += 2) {
-    int16_t s = static_cast<int16_t>(sinf(phase) * 6000.0f);
-    buf[i]     = s;  // Canal L
+    int16_t s = static_cast<int16_t>(sinf(phase) * 12000.0f);
+    buf[i] = s;      // Canal L
     buf[i + 1] = s;  // Canal R
     phase += phaseStep;
     if (phase >= TWO_PI_F) phase -= TWO_PI_F;
@@ -141,11 +147,17 @@ void setup() {
   dumpRegs();
   Serial.printf("I2S full-duplex listo | RX(ASDOUT)=GPIO%d, TX(DSDIN)=GPIO%d | Modo: %s\n",
                 DOUT_PIN, DIN_PIN, PLAY_TEST_TONE ? "Tono 440 Hz" : "Loopback Mic->Speaker");
+
+  // Descartar los primeros ~300 ms (38 bloques de 8 ms) mientras estabiliza VMID/HPF
+  for (int i = 0; i < 38; i++) {
+    i2s.readBytes(reinterpret_cast<char*>(rxBuffer), sizeof(rxBuffer));
+  }
+  es8311WriteReg(0x31, 0x00);  // Quitar mute digital del DAC
 }
 
 void loop() {
   static uint32_t stereoFrames = 0;
-  static int32_t  peakL = 0, peakR = 0;
+  static int32_t peakL = 0, peakR = 0;
   static uint32_t lastMs = millis();
 
   size_t bytesRead = i2s.readBytes(reinterpret_cast<char*>(rxBuffer), sizeof(rxBuffer));
