@@ -13,7 +13,7 @@ constexpr int DIN_PIN  = 26;  // D12/GPIO26: ESP32 I2S TX  -> ES8311 DSDIN
 constexpr int MCLK_PIN = 10;  // J20 GPIO10: ES8311 MCLK (256 x fs)
 
 // true = tono senoidal 440 Hz para probar speaker | false = loopback micrófono -> speaker
-constexpr bool PLAY_TEST_TONE = true;
+constexpr bool PLAY_TEST_TONE = false;
 
 constexpr uint8_t  ES8311_ADDR       = 0x18;
 constexpr uint32_t SAMPLE_RATE       = 16000;
