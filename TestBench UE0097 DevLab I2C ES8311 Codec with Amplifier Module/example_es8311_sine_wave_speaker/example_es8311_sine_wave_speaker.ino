@@ -15,6 +15,11 @@
 
 AudioInfo audio_info(44100, 2, 16);
 SineWaveGenerator<int16_t> sine_wave(14000);
+SquareWaveGenerator<int16_t> square_wave(4500);
+SawToothGenerator<int16_t> saw_wave(5000);
+PinkNoiseGenerator<int16_t> pink_noise(6000);
+SoundGenerator<int16_t>* waves[] = { &sine_wave, &square_wave, &saw_wave, &pink_noise };
+const char* wave_names[] = { "Sinusoidal", "Cuadrada", "Diente de Sierra", "Ruido Rosa" };
 GeneratedSoundStream<int16_t> sound_stream(sine_wave);
 DriverPins my_pins;
 AudioBoard audio_board(AudioDriverES8311, my_pins);
@@ -94,7 +99,7 @@ void setup() {
   checkCodecI2C();
   if (!stream_ok) return;
 
-  const bool volume_ok = i2s_out_stream.setVolume(0.5f);
+  const bool volume_ok = i2s_out_stream.setVolume(0.3f);
   const bool unmute_ok = i2s_out_stream.setMute(false);
   Serial.printf("Volume 70%%: %s, unmute: %s\n",
                 volume_ok ? "OK" : "ERROR", unmute_ok ? "OK" : "ERROR");
@@ -105,6 +110,11 @@ void setup() {
     return;
   }
   sine_wave.setFrequency(N_B4);  // 493.88 Hz
+  sine_wave.begin(audio_info, N_B4);
+  square_wave.begin(audio_info, N_B4);
+  saw_wave.begin(audio_info, N_B4);
+  pink_noise.begin(audio_info);
+  sound_stream.begin(audio_info);
   audio_ready = true;
   Serial.println("Sine wave generator: OK");
 }
@@ -115,12 +125,15 @@ void loop() {
     return;
   }
 
-  static size_t bytes_sent = 0;
-  static unsigned long last_report = millis();
-  bytes_sent += copier.copy();
-  if (millis() - last_report >= 1000) {
-    Serial.printf("Data sent to I2S: %u bytes/s\n", (unsigned int)bytes_sent);
-    bytes_sent = 0;
-    last_report = millis();
+  static size_t current_wave = 0;
+  static unsigned long last_switch = millis();
+
+  copier.copy();
+
+  if (millis() - last_switch >= 2000) {
+    current_wave = (current_wave + 1) % 4;
+    sound_stream.setInput(*waves[current_wave]);
+    Serial.printf("Onda activa: %s\n", wave_names[current_wave]);
+    last_switch = millis();
   }
 }
