@@ -273,7 +273,7 @@ void setup() {
   pink_noise.begin(audio_info);
   sound_stream.begin(audio_info);
 
-  // Precalentamiento (~55 bloques de 256 cuadros ≈ 640 ms a 22050 Hz)
+  // Precalentamiento 
   sound_stream.setInput(sine_wave);
   for (size_t b = 0; b < 55; ++b) {
     sound_stream.readBytes((uint8_t*)tx_chunk, sizeof(tx_chunk));

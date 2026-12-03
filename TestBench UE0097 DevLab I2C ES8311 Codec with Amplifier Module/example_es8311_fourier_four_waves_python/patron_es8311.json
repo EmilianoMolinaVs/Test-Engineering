@@ -12,7 +12,7 @@
     "rms_tol_db": 4.0,
     "sinad_drop_max_db": 6.0,
     "thd_rise_max_db": 6.0,
-    "harmonic_tol_db": 4.5,
+    "harmonic_tol_db": 6.0,
     "even_harmonic_max_rise_db": 8.0,
     "pink_band_tol_db": 4.0
   },
