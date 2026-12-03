@@ -6,9 +6,13 @@ Soporta multiples muestras patron almacenadas en ./patrones/*.json (ademas de
 detectar patron_es8311.json en raiz por compatibilidad).
 
 Requisitos:
-    pip install websockets
+    pip install pyserial numpy matplotlib websockets
 """
 
+import numpy as np
+import serial
+from serial.tools import list_ports
+import websockets
 import asyncio
 import json
 import re
@@ -17,13 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-import numpy as np
-import serial
-from serial.tools import list_ports
-import websockets
-
 import test_fourier as tf
-
 import base64
 
 HOST = "127.0.0.1"
