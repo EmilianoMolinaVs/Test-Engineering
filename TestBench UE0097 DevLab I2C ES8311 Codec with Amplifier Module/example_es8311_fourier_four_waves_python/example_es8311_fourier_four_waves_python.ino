@@ -26,10 +26,11 @@ los datos a un script de python para su analisis
 
 // --- Parametros de captura ---
 constexpr uint32_t SAMPLE_RATE = 22050;
-constexpr size_t FRAMES_PER_BLK = 128;  // 512 bytes (~5.8 ms) = 1 bufer DMA exacto
-constexpr size_t SETTLE_BLOCKS = 50;    // ~290 ms
-constexpr size_t CAPTURE_BLOCKS = 64;   // 64 * 128 = 8192 muestras (~371 ms)
-constexpr size_t SILENCE_BLOCKS = 30;   // ~174 ms
+constexpr float TEST_FREQ = SAMPLE_RATE / 16.0f;  // 1378.125 Hz (16 muestras/ciclo exactas)
+constexpr size_t FRAMES_PER_BLK = 128;            // 512 bytes (~5.8 ms) = 1 bufer DMA exacto
+constexpr size_t SETTLE_BLOCKS = 50;              // ~290 ms
+constexpr size_t CAPTURE_BLOCKS = 64;             // 64 * 128 = 8192 muestras (~371 ms)
+constexpr size_t SILENCE_BLOCKS = 30;             // ~174 ms
 constexpr size_t CAPTURE_SAMPLES = FRAMES_PER_BLK * CAPTURE_BLOCKS;
 
 // Selecciona 0 para canal izquierdo (L) o 1 para derecho (R) una vez verificado
@@ -266,9 +267,9 @@ void setup() {
   printCodecState();
 
   // Inicializa los 4 generadores
-  sine_wave.begin(audio_info, 1000.0f);
-  square_wave.begin(audio_info, 1000.0f);
-  saw_wave.begin(audio_info, 1000.0f);
+  sine_wave.begin(audio_info, TEST_FREQ);
+  square_wave.begin(audio_info, TEST_FREQ);
+  saw_wave.begin(audio_info, TEST_FREQ);
   pink_noise.begin(audio_info);
   sound_stream.begin(audio_info);
 
