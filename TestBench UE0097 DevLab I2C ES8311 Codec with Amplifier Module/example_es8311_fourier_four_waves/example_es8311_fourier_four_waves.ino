@@ -4,6 +4,7 @@
 #include <DevLab_I2SCodecStream.h>
 #include <math.h>
 #include <string.h>
+#include <driver/gpio.h>
 
 // --- Pines I2C e I2S ---
 #define SDAPIN 1
@@ -19,10 +20,10 @@
 
 // --- Parametros de captura ---
 constexpr uint32_t SAMPLE_RATE = 22050;
-constexpr size_t FRAMES_PER_BLK = 256;  // ~11.6 ms por bloque a 22050 Hz
-constexpr size_t SETTLE_BLOCKS = 25;    // ~290 ms antes de capturar cada onda
-constexpr size_t CAPTURE_BLOCKS = 32;   // 32 * 256 = 8192 muestras (~371 ms)
-constexpr size_t SILENCE_BLOCKS = 15;   // ~174 ms para vaciar DMA RX viejo
+constexpr size_t FRAMES_PER_BLK = 128;  // 512 bytes (~5.8 ms) = 1 bufer DMA exacto
+constexpr size_t SETTLE_BLOCKS = 50;    // ~290 ms
+constexpr size_t CAPTURE_BLOCKS = 64;   // 64 * 128 = 8192 muestras (~371 ms)
+constexpr size_t SILENCE_BLOCKS = 30;   // ~174 ms
 constexpr size_t CAPTURE_SAMPLES = FRAMES_PER_BLK * CAPTURE_BLOCKS;
 
 // Selecciona 0 para canal izquierdo (L) o 1 para derecho (R) una vez verificado
@@ -63,7 +64,9 @@ int readCodecRegister(byte address) {
 
 void printCodecState() {
   // Incluye registros DAC (09,12,31,32) y ADC/Mic (0A,0E,14,17)
-  const byte addresses[] = { 0x09, 0x0A, 0x0E, 0x12, 0x14, 0x17, 0x31, 0x32, 0xFD, 0xFE };
+  const byte addresses[] = { 0x09, 0x0A, 0x0D, 0x0E, 0x10, 0x11, 0x12, 0x14, 0x15, 0x16, 0x17,
+                             0x18, 0x1C, 0x31, 0x32, 0x37, 0xFD, 0xFE };
+
   Serial.print("ES8311 regs:");
   for (byte address : addresses) {
     const int value = readCodecRegister(address);
@@ -81,52 +84,83 @@ void flushSilence() {
   }
 }
 
+bool readExactRX(uint8_t* dst, size_t len) {
+  size_t total = 0;
+  while (total < len) {
+    size_t n = i2s_stream.readBytes(dst + total, len - total);
+    if (n == 0) return false;
+    total += n;
+  }
+  return true;
+}
+
+bool writeExactTX(const uint8_t* src, size_t len) {
+  size_t total = 0;
+  while (total < len) {
+    size_t n = i2s_stream.write(src + total, len - total);
+    if (n == 0) return false;
+    total += n;
+  }
+  return true;
+}
+
 void captureAndInspectWave(SoundGenerator<int16_t>& wave, const char* name) {
   sound_stream.setInput(wave);
 
-  // Fase 1: Estabilizar bocina y descartar transitorio inicial
   for (size_t b = 0; b < SETTLE_BLOCKS; ++b) {
     sound_stream.readBytes((uint8_t*)tx_chunk, sizeof(tx_chunk));
-    i2s_stream.write((uint8_t*)tx_chunk, sizeof(tx_chunk));
-    i2s_stream.readBytes((uint8_t*)rx_chunk, sizeof(rx_chunk));
+    writeExactTX((uint8_t*)tx_chunk, sizeof(tx_chunk));
+    readExactRX((uint8_t*)rx_chunk, sizeof(rx_chunk));
   }
 
-  // Fase 2: Captura sincronizada TX/RX y medicion en ambos canales (L y R)
   size_t idx = 0;
-  int32_t peak_l = 0, peak_r = 0;
-  int64_t sum_sq_l = 0, sum_sq_r = 0;
+  size_t peak_idx = 0;
+  int32_t peak_l = 0;
+  int64_t sum_sq_l = 0;
+  uint32_t lr_mismatch = 0;
+  uint32_t io_err = 0;
 
   for (size_t b = 0; b < CAPTURE_BLOCKS; ++b) {
     sound_stream.readBytes((uint8_t*)tx_chunk, sizeof(tx_chunk));
-    i2s_stream.write((uint8_t*)tx_chunk, sizeof(tx_chunk));
-    i2s_stream.readBytes((uint8_t*)rx_chunk, sizeof(rx_chunk));
+    if (!writeExactTX((uint8_t*)tx_chunk, sizeof(tx_chunk))) io_err++;
+    if (!readExactRX((uint8_t*)rx_chunk, sizeof(rx_chunk))) io_err++;
 
     for (size_t i = 0; i < FRAMES_PER_BLK; ++i) {
-      const int32_t sample_l = rx_chunk[2 * i];
-      const int32_t sample_r = rx_chunk[2 * i + 1];
+      const int16_t s_l = rx_chunk[2 * i];
+      const int16_t s_r = rx_chunk[2 * i + 1];
+      if (s_l != s_r) lr_mismatch++;
 
-      const int32_t abs_l = abs(sample_l);
-      const int32_t abs_r = abs(sample_r);
-      if (abs_l > peak_l) peak_l = abs_l;
-      if (abs_r > peak_r) peak_r = abs_r;
-
-      sum_sq_l += (int64_t)sample_l * sample_l;
-      sum_sq_r += (int64_t)sample_r * sample_r;
-
-      // Guarda el canal seleccionado para el paso 2 (FFT / envio por Serial)
-      rx_capture[idx++] = (MIC_CHANNEL == 0) ? (int16_t)sample_l : (int16_t)sample_r;
+      const int32_t abs_l = abs((int32_t)s_l);
+      if (abs_l > peak_l) {
+        peak_l = abs_l;
+        peak_idx = idx;
+      }
+      sum_sq_l += (int64_t)s_l * s_l;
+      rx_capture[idx++] = (MIC_CHANNEL == 0) ? s_l : s_r;
     }
   }
 
-  // Fase 3: Silenciar salida antes de usar Serial
   flushSilence();
 
   const float rms_l = sqrtf((float)sum_sq_l / (float)CAPTURE_SAMPLES);
-  const float rms_r = sqrtf((float)sum_sq_r / (float)CAPTURE_SAMPLES);
-
   const float crest = (rms_l > 0.0f) ? ((float)peak_l / rms_l) : 0.0f;
-  Serial.printf("[%-12s] Peak: %5ld | RMS: %7.1f | Crest: %.2f\n",
-                name, (long)peak_l, rms_l, crest);
+
+  Serial.printf("[%-12s] Peak: %5ld | RMS: %7.1f | Crest: %5.2f | L!=R: %lu | IOerr: %lu",
+                name, (long)peak_l, rms_l, crest,
+                (unsigned long)lr_mismatch, (unsigned long)io_err);
+
+  // Si hay pico anomalo, imprime las 5 muestras alrededor del pico
+  if (crest > 4.5f) {
+    int p = (int)peak_idx;
+    Serial.print(" | Pico@");
+    Serial.print(p);
+    Serial.print(": [");
+    for (int k = p - 2; k <= p + 2; ++k) {
+      if (k >= 0 && k < (int)CAPTURE_SAMPLES) Serial.printf("%d ", rx_capture[k]);
+    }
+    Serial.print("]");
+  }
+  Serial.println();
 }
 
 void runFullSweep() {
@@ -134,7 +168,6 @@ void runFullSweep() {
   flushSilence();
   for (size_t i = 0; i < NUM_WAVES; ++i) {
     captureAndInspectWave(*waves[i], wave_names[i]);
-    delay(150);  // Pausa breve entre ondas
   }
   Serial.println("--- Barrido finalizado ---\n");
 }
@@ -161,10 +194,18 @@ void setup() {
   config.copyFrom(audio_info);
   config.is_master = true;
   config.sd_active = false;
+  config.buffer_size = FRAMES_PER_BLK * 4;  // 512 bytes exactos
+  config.buffer_count = 8;                  // Mayor holgura contra desbordes RX/TX
 
   const bool stream_ok = i2s_stream.begin(config);
   Serial.printf("Inicio Codec + I2S (RXTX): %s\n", stream_ok ? "OK" : "ERROR");
   if (!stream_ok) return;
+
+  // Reduce ringing en cables Dupont (5 mA en lugar de 20 mA)
+  gpio_set_drive_capability((gpio_num_t)MCLKPIN, GPIO_DRIVE_CAP_0);
+  gpio_set_drive_capability((gpio_num_t)BCLKPIN, GPIO_DRIVE_CAP_0);
+  gpio_set_drive_capability((gpio_num_t)WSPIN, GPIO_DRIVE_CAP_0);
+  gpio_set_drive_capability((gpio_num_t)DOPIN, GPIO_DRIVE_CAP_0);
 
   i2s_stream.setVolume(0.4f);
   i2s_stream.setMute(false);
@@ -177,6 +218,13 @@ void setup() {
   pink_noise.begin(audio_info);
   sound_stream.begin(audio_info);
 
+  // Precalentamiento (~55 bloques de 256 cuadros ≈ 640 ms a 22050 Hz)
+  sound_stream.setInput(sine_wave);
+  for (size_t b = 0; b < 55; ++b) {
+    sound_stream.readBytes((uint8_t*)tx_chunk, sizeof(tx_chunk));
+    i2s_stream.write((uint8_t*)tx_chunk, sizeof(tx_chunk));
+    i2s_stream.readBytes((uint8_t*)rx_chunk, sizeof(rx_chunk));
+  }
   flushSilence();
   audio_ready = true;
   Serial.println("Listo. Envia 'r' en el Monitor Serial para ejecutar un barrido.");
@@ -191,7 +239,13 @@ void loop() {
   if (Serial.available()) {
     const char cmd = Serial.read();
     if (cmd == 'r' || cmd == 'R') {
-      runFullSweep();
+      Serial.println("Esperando 1.5 s sin movimiento...");
+      delay(2000);
+      for (int k = 1; k <= 4; ++k) {
+        Serial.printf("=== Corrida automatica %d/4 ===\n", k);
+        runFullSweep();
+        delay(1000);
+      }
     }
   }
 }
