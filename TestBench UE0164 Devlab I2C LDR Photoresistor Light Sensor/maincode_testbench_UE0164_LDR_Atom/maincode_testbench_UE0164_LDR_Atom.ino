@@ -34,6 +34,7 @@ bool i2c_command_sent = false;
 bool i2c_safe_mode = false;
 bool i2c_initialized = false;
 String serial_line_buffer = "";
+const int threshold_light = 2800;
 
 uint8_t transmitCommandByte(uint8_t address, uint8_t command);  // Declaraciones
 bool sendCommand(uint8_t address, uint8_t command);
@@ -401,7 +402,7 @@ void readADCCommand(String cmd, bool adc1) {
       sendJSON["value"] = adc_value;
 
       // Puedes agregar lógica para determinar el estado según tu sensor
-      if (adc_value > 500) {
+      if (adc_value < threshold_light) {
         sendJSON["state"] = "light";
       } else {
         sendJSON["state"] = "dark";
