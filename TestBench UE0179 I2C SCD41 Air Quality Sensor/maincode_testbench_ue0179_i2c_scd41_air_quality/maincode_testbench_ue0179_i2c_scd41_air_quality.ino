@@ -220,31 +220,40 @@ void loop() {
         case 3:
           {
             sendJSON.clear();
+
             if (!scd.begin(SDA_PIN, SCL_PIN, I2C_FREQ)) {
-              //Serial.print("SCD4x not found: ");
-              //Serial.println(DevLab_SCD4x::errorString(scd.lastError()));
-              return;
+              sendJSON["read"] = "FAIL";
+              sendJSON["error"] = String("SCD4x not found: ") + DevLab_SCD4x::errorString(scd.lastError());
+              serializeJson(sendJSON, *activePort);
+              activePort->println();
+              break;
             }
 
-            if (!scd.isConnected()) return;
+            if (!scd.isConnected()) {
+              sendJSON["read"] = "FAIL";
+              sendJSON["error"] = "SCD4x disconnected";
+              serializeJson(sendJSON, *activePort);
+              activePort->println();
+              break;
+            }
 
             DevLab_SCD4x::Measurement m;
             if (!scd.read(m)) {
-              Serial.print("ERROR: ");
-              Serial.println(DevLab_SCD4x::errorString(scd.lastError()));
-              delay(500U);
-              return;
+              sendJSON["read"] = "FAIL";
+              sendJSON["error"] = DevLab_SCD4x::errorString(scd.lastError());
+              serializeJson(sendJSON, *activePort);
+              activePort->println();
+              break;
             }
-            Serial.print("CO2: ");
-            Serial.print(m.co2);
-            Serial.print(" ppm  T: ");
-            Serial.print(m.temperatureC, 2);
-            Serial.print(" C  RH: ");
-            Serial.print(m.humidity, 2);
-            Serial.println(" %");
+
+            sendJSON["Result"] = "OK";
+            sendJSON["co2"] = m.co2;
+            sendJSON["temp"] = roundf(m.temperatureC * 100.0f) / 100.0f;
+            sendJSON["hum"] = roundf(m.humidity * 100.0f) / 100.0f;
+            serializeJson(sendJSON, *activePort);
+            activePort->println();
             break;
           }
-
         case 8:
           {
             ESP.restart();
