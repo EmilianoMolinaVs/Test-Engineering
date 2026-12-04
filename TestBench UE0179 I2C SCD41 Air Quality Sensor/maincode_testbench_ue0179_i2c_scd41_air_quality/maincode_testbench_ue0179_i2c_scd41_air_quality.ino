@@ -1,8 +1,10 @@
 
 // ==== LIBRERIAS ====
+#include <Arduino.h>
 #include <Wire.h>
 #include <ArduinoJson.h>
 #include <HardwareSerial.h>
+#include <DevLab_SCD4x.h>
 
 // ==== DECLARACIÓN DE PINES ====
 #define RX2_PIN 15  // >> GPIO como RXD
@@ -10,14 +12,8 @@
 #define SDA_PIN 6   // >> PIN SDA de I2C
 #define SCL_PIN 7   // >> PIN SCL de I2C
 
-// ==== CREACIÓN DE OBJETOS ====
-HardwareSerial PagWeb(1);
-StaticJsonDocument<1024> receiveJSON;
-StaticJsonDocument<1024> sendJSON;
-Stream* activePort = nullptr;
-
 // ==== DECLARACIÓN DE VARIABLES GLOBALES ====
-#define ADDR_DUT 0x62
+const uint8_t DEFAULT_ADDRESS = 0x62;
 #define I2C_FREQ 400000  // 400 kHz BUS I2C
 #define DEVICE_DELAY 30
 uint8_t found_devices[128];
@@ -25,6 +21,12 @@ uint8_t device_count = 0;
 bool i2c_initialized = false;
 bool i2c_safe_mode = false;
 
+// ==== CREACIÓN DE OBJETOS ====
+HardwareSerial PagWeb(1);
+StaticJsonDocument<1024> receiveJSON;
+StaticJsonDocument<1024> sendJSON;
+Stream* activePort = nullptr;
+DevLab_SCD4x scd(Wire, DevLab_SCD4x::DEFAULT_ADDRESS, I2C_FREQ);
 
 // ==== FUNCIONALIDADES ====
 // ==== FUNCIONES DE UTILIDAD EN MANIPULACIÓN DE BUS I2C ====
@@ -120,7 +122,7 @@ void scanDevices() {
       found_devices[device_count++] = addr;
 
       // Si la dirección es 0x62, activamos la bandera
-      if (addr == ADDR_DUT) {
+      if (addr == DEFAULT_ADDRESS) {
         target_found = true;
       }
 
@@ -193,9 +195,10 @@ void loop() {
       String Function = receiveJSON["Function"];
 
       int opc = 0;
-      if (Function == "ping") opc = 1;          // {"Function":"ping"}
-      else if (Function == "scan") opc = 2;     // {"Function":"scan"}
-      else if (Function == "restart") opc = 8;  // {"Function":"restart"}
+      if (Function == "ping") opc = 1;              // {"Function":"ping"}
+      else if (Function == "scan") opc = 2;         // {"Function":"scan"}
+      else if (Function == "read_sensor") opc = 3;  // {"Function":"read_sensor"}
+      else if (Function == "restart") opc = 8;      // {"Function":"restart"}
 
       switch (opc) {
         case 1:
@@ -211,6 +214,34 @@ void loop() {
           {
             sendJSON.clear();
             scanDevices();
+            break;
+          }
+
+        case 3:
+          {
+            sendJSON.clear();
+            if (!scd.begin(SDA_PIN, SCL_PIN, I2C_FREQ)) {
+              //Serial.print("SCD4x not found: ");
+              //Serial.println(DevLab_SCD4x::errorString(scd.lastError()));
+              return;
+            }
+
+            if (!scd.isConnected()) return;
+
+            DevLab_SCD4x::Measurement m;
+            if (!scd.read(m)) {
+              Serial.print("ERROR: ");
+              Serial.println(DevLab_SCD4x::errorString(scd.lastError()));
+              delay(500U);
+              return;
+            }
+            Serial.print("CO2: ");
+            Serial.print(m.co2);
+            Serial.print(" ppm  T: ");
+            Serial.print(m.temperatureC, 2);
+            Serial.print(" C  RH: ");
+            Serial.print(m.humidity, 2);
+            Serial.println(" %");
             break;
           }
 
