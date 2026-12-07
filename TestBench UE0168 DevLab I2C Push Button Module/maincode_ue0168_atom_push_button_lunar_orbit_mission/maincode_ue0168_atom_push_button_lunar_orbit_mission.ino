@@ -1,0 +1,359 @@
+// ==== LIBRERIAS ====
+#include <Arduino.h>
+#include <Wire.h>
+#include <ArduinoJson.h>
+#include <HardwareSerial.h>
+#include <DevLab_Button.h>
+
+// ==== DECLARACIÓN DE PINES ====
+#define RX2_PIN 15  // >> GPIO como RXD (UART1)
+#define TX2_PIN 19  // >> GPIO como TXD (UART1)
+#define SDA_PIN 6   // >> PIN SDA de I2C (QWIIC)
+#define SCL_PIN 7   // >> PIN SCL de I2C (QWIIC)
+
+// ==== CONFIGURACIÓN I2C Y BOTÓN ====
+#define I2C_BUS Wire
+#define I2C_FREQ 100000  // 100 kHz suele ser más estable con pogo pins (subir a 400000 si lo requieres)
+#define DEVICE_DELAY 15
+constexpr uint32_t BUTTON_POLL_MS = 10;
+
+// Única fuente de verdad para la dirección del módulo
+constexpr uint8_t TARGET_ADDRESS = DevLab_Button::DEFAULT_ADDRESS;
+
+// ==== VARIABLES GLOBALES ====
+uint8_t found_devices[128];
+uint8_t device_count = 0;
+bool i2c_initialized = false;
+bool i2c_safe_mode = false;
+
+// Estado del modo streaming del juego
+bool buttonTestActive = false;
+uint32_t pressCount = 0;
+uint32_t lastButtonPollMs = 0;
+Stream* buttonPort = nullptr;
+
+// Buffers seriales no bloqueantes
+String usbBuffer = "";
+String webBuffer = "";
+
+// ==== OBJETOS ====
+HardwareSerial PagWeb(1);
+StaticJsonDocument<1024> receiveJSON;
+StaticJsonDocument<1024> sendJSON;
+DevLab_Button button(I2C_BUS, TARGET_ADDRESS, I2C_FREQ);
+
+// ==== PROTOTIPOS ====
+void processJsonLine(Stream& port, const String& line);
+void scanDevices(Stream& port);
+void pollButtonGame();
+
+// ==== UTILIDADES DE BUS I2C ====
+bool waitForPinHigh(uint8_t pin, uint32_t timeout_us) {
+  uint32_t started = micros();
+  while (!digitalRead(pin)) {
+    if ((uint32_t)(micros() - started) >= timeout_us) return false;
+    delayMicroseconds(10);
+  }
+  return true;
+}
+
+bool clearI2CBus() {
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  pinMode(SCL_PIN, INPUT_PULLUP);
+  delay(2);
+
+  if (!waitForPinHigh(SCL_PIN, 20000)) return false;
+
+  for (uint8_t pulse = 0; pulse < 18 && !digitalRead(SDA_PIN); pulse++) {
+    digitalWrite(SCL_PIN, LOW);
+    pinMode(SCL_PIN, OUTPUT);
+    delayMicroseconds(5);
+    pinMode(SCL_PIN, INPUT_PULLUP);
+    if (!waitForPinHigh(SCL_PIN, 2000)) return false;
+    delayMicroseconds(5);
+  }
+
+  digitalWrite(SCL_PIN, LOW);
+  pinMode(SCL_PIN, OUTPUT);
+  digitalWrite(SDA_PIN, LOW);
+  pinMode(SDA_PIN, OUTPUT);
+  delayMicroseconds(5);
+  pinMode(SCL_PIN, INPUT_PULLUP);
+  if (!waitForPinHigh(SCL_PIN, 2000)) {
+    pinMode(SDA_PIN, INPUT_PULLUP);
+    return false;
+  }
+  delayMicroseconds(5);
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  delayMicroseconds(5);
+
+  return digitalRead(SDA_PIN) && digitalRead(SCL_PIN);
+}
+
+bool initializeI2CBus() {
+  if (i2c_initialized) {
+    Wire.end();
+    i2c_initialized = false;
+    delay(2);
+  }
+
+  if (!clearI2CBus()) {
+    i2c_safe_mode = true;
+    return false;
+  }
+
+  Wire.begin(SDA_PIN, SCL_PIN);
+  Wire.setClock(I2C_FREQ);
+  Wire.setTimeout(50);
+
+  i2c_initialized = true;
+  i2c_safe_mode = false;
+  return true;
+}
+
+// ==== ESCANEO I2C ====
+void scanDevices(Stream& port) {
+  buttonTestActive = false;  // Detiene muestreo si estuviera activo
+  sendJSON.clear();
+
+  if (i2c_safe_mode) {
+    sendJSON["scan"] = "FAIL";
+    sendJSON["error"] = "SAFE_MODE";
+    serializeJson(sendJSON, port);
+    port.println();
+    return;
+  }
+
+  device_count = 0;
+  bool target_found = false;
+  Wire.setTimeout(50);
+
+  JsonArray devicesArray = sendJSON.createNestedArray("devices");
+
+  for (uint8_t addr = 0x08; addr <= 0x77; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      found_devices[device_count++] = addr;
+
+      if (addr == TARGET_ADDRESS) {
+        target_found = true;
+      }
+
+      char hexStr[6];
+      sprintf(hexStr, "0x%02X", addr);
+      devicesArray.add(hexStr);
+
+      delay(DEVICE_DELAY);
+    }
+  }
+
+  if (target_found) {
+    sendJSON["scan"] = "OK";
+    sendJSON["Result"] = "OK";
+  } else {
+    char errBuf[20];
+    sprintf(errBuf, "0x%02X_NOT_FOUND", TARGET_ADDRESS);
+    sendJSON["scan"] = "FAIL";
+    sendJSON["error"] = errBuf;
+  }
+
+  sendJSON["count"] = device_count;
+  serializeJson(sendJSON, port);
+  port.println();
+}
+
+// ==== LECTURA SERIAL NO BLOQUEANTE ====
+void pollSerialPort(Stream& port, String& buffer) {
+  while (port.available() > 0) {
+    char c = (char)port.read();
+    if (c == '\r') continue;
+
+    if (c == '\n') {
+      buffer.trim();
+      if (buffer.length() > 0) {
+        processJsonLine(port, buffer);
+      }
+      buffer = "";
+    } else {
+      if (buffer.length() < 512) {
+        buffer += c;
+      } else {
+        buffer = "";
+      }
+    }
+  }
+}
+
+// ==== PROCESAMIENTO DE COMANDOS JSON ====
+void processJsonLine(Stream& port, const String& line) {
+  DeserializationError error = deserializeJson(receiveJSON, line);
+
+  if (error) {
+    sendJSON.clear();
+    sendJSON["status"] = "FAIL";
+    sendJSON["error"] = String("Invalid JSON: ") + error.c_str();
+    serializeJson(sendJSON, port);
+    port.println();
+    return;
+  }
+
+  String Function = receiveJSON["Function"] | "";
+
+  if (Function == "ping") {
+    sendJSON.clear();
+    sendJSON["ping"] = "pong";
+    serializeJson(sendJSON, port);
+    port.println();
+  }
+  else if (Function == "scan") {
+    scanDevices(port);
+  }
+  else if (Function == "start_button") {
+    pressCount = 0;
+    buttonPort = &port;
+    sendJSON.clear();
+
+    // Inicializa el módulo con recuperación de bus
+    if (!button.beginRecovered(SDA_PIN, SCL_PIN) || !button.isConnected()) {
+      buttonTestActive = false;
+      sendJSON["event"] = "disconnected";
+      serializeJson(sendJSON, port);
+      port.println();
+      return;
+    }
+
+    // Lectura inicial para detectar si el switch arrancó presionado (en corto/pegado)
+    // NOTA: Si tu librería tiene button.isPressed(), puedes usarlo aquí también:
+    // if ((button.update() && button.wasPressed()) || button.isPressed())
+    if (button.update() && button.wasPressed()) {
+      buttonTestActive = false;
+      sendJSON["event"] = "stuck";
+      serializeJson(sendJSON, port);
+      port.println();
+      return;
+    }
+
+    // Arranca el streaming de eventos en loop()
+    buttonTestActive = true;
+    lastButtonPollMs = millis();
+
+    sendJSON["button"] = "STARTED";
+    sendJSON["Result"] = "OK";
+    serializeJson(sendJSON, port);
+    port.println();
+  }
+  else if (Function == "stop_button") {
+    buttonTestActive = false;
+    buttonPort = nullptr;
+
+    sendJSON.clear();
+    sendJSON["button"] = "STOPPED";
+    sendJSON["count"] = pressCount;
+    serializeJson(sendJSON, port);
+    port.println();
+  }
+  else if (Function == "restart") {
+    // Reinicio suave para no tumbar el puerto COM USB-C
+    buttonTestActive = false;
+    buttonPort = nullptr;
+    pressCount = 0;
+    bool i2cOk = initializeI2CBus();
+
+    sendJSON.clear();
+    sendJSON["restart"] = i2cOk ? "OK" : "FAIL";
+    serializeJson(sendJSON, port);
+    port.println();
+  }
+  else if (Function == "hardRestart") {
+    sendJSON.clear();
+    sendJSON["hardRestart"] = "OK";
+    serializeJson(sendJSON, port);
+    port.println();
+    delay(50);
+    ESP.restart();
+  }
+  else {
+    sendJSON.clear();
+    sendJSON["status"] = "FAIL";
+    sendJSON["error"] = "Unknown Function: " + Function;
+    serializeJson(sendJSON, port);
+    port.println();
+  }
+}
+
+// ==== MUESTREO CONTINUO NO BLOQUEANTE DEL BOTÓN ====
+void pollButtonGame() {
+  if (!buttonTestActive || buttonPort == nullptr) return;
+
+  uint32_t now = millis();
+  if ((now - lastButtonPollMs) < BUTTON_POLL_MS) return;
+  lastButtonPollMs = now;
+
+  if (!button.isConnected()) {
+    buttonTestActive = false;
+    sendJSON.clear();
+    sendJSON["event"] = "disconnected";
+    serializeJson(sendJSON, *buttonPort);
+    buttonPort->println();
+    return;
+  }
+
+  if (button.update()) {
+    if (button.wasPressed()) {
+      pressCount++;
+      sendJSON.clear();
+      sendJSON["event"] = "pressed";
+      sendJSON["count"] = pressCount;
+      serializeJson(sendJSON, *buttonPort);
+      buttonPort->println();
+    }
+    if (button.wasReleased()) {
+      sendJSON.clear();
+      sendJSON["event"] = "released";
+      sendJSON["count"] = pressCount;
+      serializeJson(sendJSON, *buttonPort);
+      buttonPort->println();
+    }
+  }
+}
+
+// ==== SETUP ====
+void setup() {
+  Serial.begin(115200);
+  PagWeb.begin(115200, SERIAL_8N1, RX2_PIN, TX2_PIN);
+
+  uint32_t startWait = millis();
+  while (!Serial && (millis() - startWait < 1200)) {
+    delay(10);
+  }
+
+  pinMode(SDA_PIN, INPUT_PULLUP);
+  pinMode(SCL_PIN, INPUT_PULLUP);
+  delay(10);
+
+  bool i2cOk = initializeI2CBus();
+
+  char addrHex[6];
+  sprintf(addrHex, "0x%02X", TARGET_ADDRESS);
+
+  sendJSON.clear();
+  sendJSON["i2c_bus"] = i2cOk ? "OK" : "not initialized";
+  sendJSON["target_addr"] = addrHex;
+  sendJSON["System"] = "Ready";
+  sendJSON["Module"] = "Atom Push Button DevLab v1";
+
+  serializeJson(sendJSON, Serial);
+  Serial.println();
+  serializeJson(sendJSON, PagWeb);
+  PagWeb.println();
+}
+
+// ==== LOOP ====
+void loop() {
+  // 1. Escucha comandos de ambos puertos sin bloquear
+  pollSerialPort(Serial, usbBuffer);
+  pollSerialPort(PagWeb, webBuffer);
+
+  // 2. Si el juego está activo, emite eventos pressed/released cada 10 ms
+  pollButtonGame();
+}
