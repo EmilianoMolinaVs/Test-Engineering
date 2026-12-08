@@ -6,10 +6,11 @@
 #include <DevLab_Button.h>
 
 // ==== DECLARACIÓN DE PINES ====
-#define RX2_PIN 15  // >> GPIO como RXD (UART1)
-#define TX2_PIN 19  // >> GPIO como TXD (UART1)
-#define SDA_PIN 6   // >> PIN SDA de I2C (QWIIC)
-#define SCL_PIN 7   // >> PIN SCL de I2C (QWIIC)
+#define RUN_BUTTON 2  // >> Botonera física de arranque (D12 / GPIO2, activo en HIGH hacia 3V3)
+#define RX2_PIN 15    // >> GPIO como RXD (UART1)
+#define TX2_PIN 19    // >> GPIO como TXD (UART1)
+#define SDA_PIN 6     // >> PIN SDA de I2C (QWIIC)
+#define SCL_PIN 7     // >> PIN SCL de I2C (QWIIC)
 
 // ==== CONFIGURACIÓN I2C Y BOTÓN ====
 #define I2C_BUS Wire
@@ -31,6 +32,12 @@ bool buttonTestActive = false;
 uint32_t pressCount = 0;
 uint32_t lastButtonPollMs = 0;
 Stream* buttonPort = nullptr;
+
+// Control de debounce no bloqueante para RUN_BUTTON
+bool lastRunReading = LOW;
+bool runButtonPressed = false;
+uint32_t lastRunDebounceMs = 0;
+constexpr uint32_t RUN_DEBOUNCE_MS = 60;
 
 // Buffers seriales no bloqueantes
 String usbBuffer = "";
@@ -109,6 +116,34 @@ bool initializeI2CBus() {
   i2c_initialized = true;
   i2c_safe_mode = false;
   return true;
+}
+
+
+// ==== LECTURA NO BLOQUEANTE DE BOTONERA FÍSICA ====
+void pollRunButton() {
+  bool reading = digitalRead(RUN_BUTTON);
+  if (reading != lastRunReading) {
+    lastRunDebounceMs = millis();
+    lastRunReading = reading;
+  }
+
+  if ((millis() - lastRunDebounceMs) > RUN_DEBOUNCE_MS) {
+    if (reading == HIGH && !runButtonPressed) {
+      runButtonPressed = true;
+    } else if (reading == LOW && runButtonPressed) {
+      runButtonPressed = false;
+
+      // Evita ruido serial si la prueba del botón ya está corriendo
+      if (!buttonTestActive) {
+        sendJSON.clear();
+        sendJSON["Run"] = "OK";
+        serializeJson(sendJSON, Serial);
+        Serial.println();
+        serializeJson(sendJSON, PagWeb);
+        PagWeb.println();
+      }
+    }
+  }
 }
 
 // ==== ESCANEO I2C ====
@@ -204,11 +239,9 @@ void processJsonLine(Stream& port, const String& line) {
     sendJSON["ping"] = "pong";
     serializeJson(sendJSON, port);
     port.println();
-  }
-  else if (Function == "scan") {
+  } else if (Function == "scan") {
     scanDevices(port);
-  }
-  else if (Function == "start_button") {
+  } else if (Function == "start_button") {
     pressCount = 0;
     buttonPort = &port;
     sendJSON.clear();
@@ -241,8 +274,7 @@ void processJsonLine(Stream& port, const String& line) {
     sendJSON["Result"] = "OK";
     serializeJson(sendJSON, port);
     port.println();
-  }
-  else if (Function == "stop_button") {
+  } else if (Function == "stop_button") {
     buttonTestActive = false;
     buttonPort = nullptr;
 
@@ -251,8 +283,7 @@ void processJsonLine(Stream& port, const String& line) {
     sendJSON["count"] = pressCount;
     serializeJson(sendJSON, port);
     port.println();
-  }
-  else if (Function == "restart") {
+  } else if (Function == "restart") {
     // Reinicio suave para no tumbar el puerto COM USB-C
     buttonTestActive = false;
     buttonPort = nullptr;
@@ -263,16 +294,14 @@ void processJsonLine(Stream& port, const String& line) {
     sendJSON["restart"] = i2cOk ? "OK" : "FAIL";
     serializeJson(sendJSON, port);
     port.println();
-  }
-  else if (Function == "hardRestart") {
+  } else if (Function == "hardRestart") {
     sendJSON.clear();
     sendJSON["hardRestart"] = "OK";
     serializeJson(sendJSON, port);
     port.println();
     delay(50);
     ESP.restart();
-  }
-  else {
+  } else {
     sendJSON.clear();
     sendJSON["status"] = "FAIL";
     sendJSON["error"] = "Unknown Function: " + Function;
@@ -329,6 +358,7 @@ void setup() {
 
   pinMode(SDA_PIN, INPUT_PULLUP);
   pinMode(SCL_PIN, INPUT_PULLUP);
+  pinMode(RUN_BUTTON, INPUT_PULLDOWN);
   delay(10);
 
   bool i2cOk = initializeI2CBus();
@@ -350,10 +380,13 @@ void setup() {
 
 // ==== LOOP ====
 void loop() {
-  // 1. Escucha comandos de ambos puertos sin bloquear
+  // 1. Escucha botonera física de arranque sin bloquear
+  pollRunButton();
+
+  // 2. Escucha comandos de ambos puertos sin bloquear
   pollSerialPort(Serial, usbBuffer);
   pollSerialPort(PagWeb, webBuffer);
 
-  // 2. Si el juego está activo, emite eventos pressed/released cada 10 ms
+  // 3. Si el juego está activo, emite eventos pressed/released cada 10 ms
   pollButtonGame();
 }
