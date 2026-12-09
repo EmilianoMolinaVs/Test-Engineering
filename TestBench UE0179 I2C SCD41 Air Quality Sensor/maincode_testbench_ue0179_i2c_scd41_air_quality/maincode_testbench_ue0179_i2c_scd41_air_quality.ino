@@ -1,3 +1,8 @@
+/*
+Firmware tesbtench ue0179 scd41 air quality
+
+*/
+
 // ==== LIBRERIAS ====
 #include <Arduino.h>
 #include <Wire.h>
@@ -192,7 +197,7 @@ void setup() {
     sendJSON["i2c_bus"] = "OK";
   }
   sendJSON["System"] = "Ready";
-  sendJSON["Module"] = "SCD41 Air Quality Sensor DevLab v1";
+  sendJSON["Module"] = "SCD41 Air Quality Sensor DevLab";
 
   serializeJson(sendJSON, Serial);
   Serial.println();
@@ -230,6 +235,7 @@ void loop() {
       if (Function == "ping") opc = 1;              // {"Function":"ping"}
       else if (Function == "scan") opc = 2;         // {"Function":"scan"}
       else if (Function == "read_sensor") opc = 3;  // {"Function":"read_sensor"}
+      else if (Function == "info") opc = 4;         // {"Function":"info"}
       else if (Function == "restart") opc = 8;      // {"Function":"restart"}
 
       switch (opc) {
@@ -282,6 +288,16 @@ void loop() {
             sendJSON["co2"] = m.co2;
             sendJSON["temp"] = roundf(m.temperatureC * 100.0f) / 100.0f;
             sendJSON["hum"] = roundf(m.humidity * 100.0f) / 100.0f;
+            serializeJson(sendJSON, *activePort);
+            activePort->println();
+            break;
+          }
+
+        case 4:
+          {
+            sendJSON.clear();
+            sendJSON["System"] = "Ready";
+            sendJSON["Module"] = "SCD41 Air Quality Sensor DevLab";
             serializeJson(sendJSON, *activePort);
             activePort->println();
             break;
