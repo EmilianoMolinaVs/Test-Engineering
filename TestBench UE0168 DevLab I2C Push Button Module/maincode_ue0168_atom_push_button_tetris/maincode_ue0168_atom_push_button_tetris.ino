@@ -19,7 +19,7 @@
 constexpr uint32_t BUTTON_POLL_MS = 10;
 
 // Única fuente de verdad para la dirección del módulo
-constexpr uint8_t TARGET_ADDRESS = DevLab_Button::DEFAULT_ADDRESS;
+constexpr uint8_t TARGET_ADDRESS = 0x30;
 
 // ==== VARIABLES GLOBALES ====
 uint8_t found_devices[128];
@@ -233,80 +233,118 @@ void processJsonLine(Stream& port, const String& line) {
   }
 
   String Function = receiveJSON["Function"] | "";
+  int opc = 0;
+  if (Function == "ping") opc = 1;               // {"Function":"ping"}
+  else if (Function == "scan") opc = 2;          // {"Function":"scan"}
+  else if (Function == "start_button") opc = 3;  // {"Function":"start_button"}
+  else if (Function == "stop_button") opc = 4;   // {"Function":"stop_button"}
+  else if (Function == "info") opc = 5;          // {"Function":"info"}
+  else if (Function == "restart") opc = 6;       // {"Function":"restart"}
+  else if (Function == "hardRestart") opc = 7;   // {"Function":"hardRestart"}
 
-  if (Function == "ping") {
-    sendJSON.clear();
-    sendJSON["ping"] = "pong";
-    serializeJson(sendJSON, port);
-    port.println();
-  } else if (Function == "scan") {
-    scanDevices(port);
-  } else if (Function == "start_button") {
-    pressCount = 0;
-    buttonPort = &port;
-    sendJSON.clear();
-
-    // Inicializa el módulo con recuperación de bus
-    if (!button.beginRecovered(SDA_PIN, SCL_PIN) || !button.isConnected()) {
-      buttonTestActive = false;
-      sendJSON["event"] = "disconnected";
+  switch (opc) {
+    case 1:
+      sendJSON.clear();
+      sendJSON["ping"] = "pong";
       serializeJson(sendJSON, port);
       port.println();
-      return;
-    }
+      break;
 
-    // Lectura inicial para detectar si el switch arrancó presionado (en corto/pegado)
-    // NOTA: Si tu librería tiene button.isPressed(), puedes usarlo aquí también:
-    // if ((button.update() && button.wasPressed()) || button.isPressed())
-    if (button.update() && button.wasPressed()) {
-      buttonTestActive = false;
-      sendJSON["event"] = "stuck";
+    case 2: scanDevices(port); break;
+
+    case 3:
+      {
+        pressCount = 0;
+        buttonPort = &port;
+        sendJSON.clear();
+
+        // Inicializa el módulo con recuperación de bus
+        if (!button.beginRecovered(SDA_PIN, SCL_PIN) || !button.isConnected()) {
+          buttonTestActive = false;
+          sendJSON["event"] = "disconnected";
+          serializeJson(sendJSON, port);
+          port.println();
+          return;
+        }
+
+        // Lectura inicial para detectar si el switch arrancó presionado (en corto/pegado)
+        // NOTA: Si tu librería tiene button.isPressed(), puedes usarlo aquí también:
+        // if ((button.update() && button.wasPressed()) || button.isPressed())
+        if (button.update() && button.wasPressed()) {
+          buttonTestActive = false;
+          sendJSON["event"] = "stuck";
+          serializeJson(sendJSON, port);
+          port.println();
+          return;
+        }
+
+        // Arranca el streaming de eventos en loop()
+        buttonTestActive = true;
+        lastButtonPollMs = millis();
+
+        sendJSON["button"] = "STARTED";
+        sendJSON["Result"] = "OK";
+        serializeJson(sendJSON, port);
+        port.println();
+        break;
+      }
+
+    case 4:
+      {
+        buttonTestActive = false;
+        buttonPort = nullptr;
+
+        sendJSON.clear();
+        sendJSON["button"] = "STOPPED";
+        sendJSON["count"] = pressCount;
+        serializeJson(sendJSON, port);
+        port.println();
+        break;
+      }
+
+    case 5:
+      {
+        sendJSON.clear();
+        sendJSON["System"] = "Ready";
+        sendJSON["Module"] = "Atom Push Button DevLab";
+        serializeJson(sendJSON, port);
+        port.println();
+        break;
+      }
+
+    case 6:
+      {
+        // Reinicio suave para no tumbar el puerto COM USB-C
+        buttonTestActive = false;
+        buttonPort = nullptr;
+        pressCount = 0;
+        bool i2cOk = initializeI2CBus();
+
+        sendJSON.clear();
+        sendJSON["restart"] = i2cOk ? "OK" : "FAIL";
+        serializeJson(sendJSON, port);
+        port.println();
+        break;
+      }
+
+    case 7:
+      {
+        sendJSON.clear();
+        sendJSON["hardRestart"] = "OK";
+        serializeJson(sendJSON, port);
+        port.println();
+        delay(50);
+        ESP.restart();
+        break;
+      }
+
+    default:
+      sendJSON.clear();
+      sendJSON["status"] = "FAIL";
+      sendJSON["error"] = "Unknown Function: " + Function;
       serializeJson(sendJSON, port);
       port.println();
-      return;
-    }
-
-    // Arranca el streaming de eventos en loop()
-    buttonTestActive = true;
-    lastButtonPollMs = millis();
-
-    sendJSON["button"] = "STARTED";
-    sendJSON["Result"] = "OK";
-    serializeJson(sendJSON, port);
-    port.println();
-  } else if (Function == "stop_button") {
-    buttonTestActive = false;
-    buttonPort = nullptr;
-
-    sendJSON.clear();
-    sendJSON["button"] = "STOPPED";
-    sendJSON["count"] = pressCount;
-    serializeJson(sendJSON, port);
-    port.println();
-  } else if (Function == "restart") {
-    // Reinicio suave para no tumbar el puerto COM USB-C
-    buttonTestActive = false;
-    buttonPort = nullptr;
-    pressCount = 0;
-    bool i2cOk = initializeI2CBus();
-
-    sendJSON.clear();
-    sendJSON["restart"] = i2cOk ? "OK" : "FAIL";
-    serializeJson(sendJSON, port);
-    port.println();
-  } else if (Function == "hardRestart") {
-    sendJSON.clear();
-    sendJSON["hardRestart"] = "OK";
-    serializeJson(sendJSON, port);
-    port.println();
-    delay(50);
-    ESP.restart();
-  } else {
-    sendJSON.clear();
-    sendJSON["status"] = "FAIL";
-    sendJSON["error"] = "Unknown Function: " + Function;
-    serializeJson(sendJSON, port);
-    port.println();
+      break;
   }
 }
 
@@ -370,7 +408,7 @@ void setup() {
   sendJSON["i2c_bus"] = i2cOk ? "OK" : "not initialized";
   sendJSON["target_addr"] = addrHex;
   sendJSON["System"] = "Ready";
-  sendJSON["Module"] = "Atom Push Button DevLab v1";
+  sendJSON["Module"] = "Atom Push Button DevLab";
 
   serializeJson(sendJSON, Serial);
   Serial.println();
