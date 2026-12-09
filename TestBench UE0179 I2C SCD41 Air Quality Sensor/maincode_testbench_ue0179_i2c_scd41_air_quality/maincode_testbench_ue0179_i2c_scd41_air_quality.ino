@@ -1,4 +1,3 @@
-
 // ==== LIBRERIAS ====
 #include <Arduino.h>
 #include <Wire.h>
@@ -7,10 +6,11 @@
 #include <DevLab_SCD4x.h>
 
 // ==== DECLARACIÓN DE PINES ====
-#define RX2_PIN 15  // >> GPIO como RXD
-#define TX2_PIN 19  // >> GPIO como TXD
-#define SDA_PIN 6   // >> PIN SDA de I2C
-#define SCL_PIN 7   // >> PIN SCL de I2C
+#define RUN_BUTTON 2  // >> Botón físico de arranque (NO entre 3V3 y GPIO2)
+#define RX2_PIN 15    // >> GPIO como RXD
+#define TX2_PIN 19    // >> GPIO como TXD
+#define SDA_PIN 6     // >> PIN SDA de I2C
+#define SCL_PIN 7     // >> PIN SCL de I2C
 
 // ==== DECLARACIÓN DE VARIABLES GLOBALES ====
 const uint8_t DEFAULT_ADDRESS = 0x62;
@@ -21,6 +21,12 @@ uint8_t device_count = 0;
 bool i2c_initialized = false;
 bool i2c_safe_mode = false;
 
+// Control de debounce no bloqueante para RUN_BUTTON
+bool lastButtonReading = LOW;
+bool buttonPressed = false;
+uint32_t lastDebounceTime = 0;
+constexpr uint32_t DEBOUNCE_MS = 60;
+
 // ==== CREACIÓN DE OBJETOS ====
 HardwareSerial PagWeb(1);
 StaticJsonDocument<1024> receiveJSON;
@@ -29,6 +35,29 @@ Stream* activePort = nullptr;
 DevLab_SCD4x scd(Wire, DevLab_SCD4x::DEFAULT_ADDRESS, I2C_FREQ);
 
 // ==== FUNCIONALIDADES ====
+// ==== LECTURA NO BLOQUEANTE DE BOTONERA ====
+void pollRunButton() {
+  bool reading = digitalRead(RUN_BUTTON);
+  if (reading != lastButtonReading) {
+    lastDebounceTime = millis();
+    lastButtonReading = reading;
+  }
+
+  if ((millis() - lastDebounceTime) > DEBOUNCE_MS) {
+    if (reading == HIGH && !buttonPressed) {
+      buttonPressed = true;
+    } else if (reading == LOW && buttonPressed) {
+      buttonPressed = false;
+      sendJSON.clear();
+      sendJSON["Run"] = "OK";
+      serializeJson(sendJSON, Serial);
+      Serial.println();
+      serializeJson(sendJSON, PagWeb);
+      PagWeb.println();
+    }
+  }
+}
+
 // ==== FUNCIONES DE UTILIDAD EN MANIPULACIÓN DE BUS I2C ====
 bool waitForPinHigh(uint8_t pin, uint32_t timeout_us) {
   uint32_t started = micros();
@@ -111,7 +140,7 @@ void scanDevices() {
   }
 
   device_count = 0;
-  bool target_found = false;  // Bandera para rastrear si encontramos el 0x20
+  bool target_found = false;
   Wire.setTimeout(50);
 
   JsonArray devicesArray = sendJSON.createNestedArray("devices");
@@ -134,7 +163,6 @@ void scanDevices() {
     }
   }
 
-  // Evaluamos la bandera para definir el estado del escaneo
   if (target_found) {
     sendJSON["Result"] = "OK";
   } else {
@@ -152,6 +180,7 @@ void setup() {
   PagWeb.begin(115200, SERIAL_8N1, RX2_PIN, TX2_PIN);
   delay(1000);
 
+  pinMode(RUN_BUTTON, INPUT_PULLDOWN);
   pinMode(SDA_PIN, INPUT_PULLUP);
   pinMode(SCL_PIN, INPUT_PULLUP);
   delay(10);
@@ -172,7 +201,10 @@ void setup() {
 }
 
 void loop() {
+  // 1. Revisa la botonera física sin bloquear
+  pollRunButton();
 
+  // 2. Procesa comandos JSON entrantes
   if (Serial.available() || PagWeb.available()) {
 
     if (Serial.available()) {
@@ -254,6 +286,7 @@ void loop() {
             activePort->println();
             break;
           }
+
         case 8:
           {
             ESP.restart();
