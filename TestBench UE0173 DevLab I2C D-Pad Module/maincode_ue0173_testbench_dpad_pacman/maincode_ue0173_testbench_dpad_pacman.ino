@@ -6,11 +6,11 @@
 #include <DevLab_DPad.h>
 
 // ==== DECLARACIÓN DE PINES ====
-#define RUN_BUTTON 2   // >> Botonera física de arranque (D12 / GPIO2, activo en HIGH hacia 3V3)
-#define RX2_PIN 15     // >> GPIO como RXD (UART1 / D4)
-#define TX2_PIN 19     // >> GPIO como TXD (UART1 / D5)
-#define SDA_PIN 6      // >> PIN SDA de I2C (QWIIC)
-#define SCL_PIN 7      // >> PIN SCL de I2C (QWIIC)
+#define RUN_BUTTON 2  // >> Botonera física de arranque (D12 / GPIO2, activo en HIGH hacia 3V3)
+#define RX2_PIN 15    // >> GPIO como RXD (UART1 / D4)
+#define TX2_PIN 19    // >> GPIO como TXD (UART1 / D5)
+#define SDA_PIN 6     // >> PIN SDA de I2C (QWIIC)
+#define SCL_PIN 7     // >> PIN SCL de I2C (QWIIC)
 
 // ==== CONFIGURACIÓN I2C Y D-PAD ====
 #define I2C_BUS Wire
@@ -256,6 +256,7 @@ void processJsonLine(Stream& port, const String& line) {
   else if (Function == "stop_dpad") opc = 4;
   else if (Function == "restart") opc = 5;
   else if (Function == "hardRestart") opc = 6;
+  else if (Function == "info") opc = 7;
 
   switch (opc) {
     case 1:
@@ -352,15 +353,22 @@ void processJsonLine(Stream& port, const String& line) {
       }
 
     case 6:
-      {
-        sendJSON.clear();
-        sendJSON["hardRestart"] = "OK";
-        serializeJson(sendJSON, port);
-        port.println();
-        delay(50);
-        ESP.restart();
-        break;
-      }
+      sendJSON.clear();
+      sendJSON["hardRestart"] = "OK";
+      serializeJson(sendJSON, port);
+      port.println();
+      delay(50);
+      ESP.restart();
+      break;
+
+
+    case 7:
+      sendJSON.clear();
+      sendJSON["System"] = "Ready";
+      sendJSON["Module"] = "Atom D-Pad 4-Button DevLab";
+      serializeJson(sendJSON, port);
+      port.println();
+      break;
 
     default:
       sendJSON.clear();
