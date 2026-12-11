@@ -368,6 +368,10 @@ void pollButtonGame() {
   if (button.update()) {
     if (button.wasPressed()) {
       pressCount++;
+
+      if (pressCount % 2 == 0) button.ledOn();
+      else button.ledOff();
+
       sendJSON.clear();
       sendJSON["event"] = "pressed";
       sendJSON["count"] = pressCount;
