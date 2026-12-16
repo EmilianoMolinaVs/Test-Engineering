@@ -11,15 +11,15 @@
 #include <DevLab_HX0805C2.h>
 
 // ==== DECLARACIÓN DE PINES ====
-#define RUN_BUTTON 2   // >> Botón físico de arranque (NO entre 3V3 y GPIO2)
-#define RX2_PIN 15     // >> GPIO como RXD (UART1)
-#define TX2_PIN 19     // >> GPIO como TXD (UART1)
-#define SDA_PIN 6      // >> PIN SDA de I2C (QWIIC)
-#define SCL_PIN 7      // >> PIN SCL de I2C (QWIIC)
+#define RUN_BUTTON 2  // >> Botón físico de arranque (NO entre 3V3 y GPIO2)
+#define RX2_PIN 15    // >> GPIO como RXD (UART1)
+#define TX2_PIN 19    // >> GPIO como TXD (UART1)
+#define SDA_PIN 6     // >> PIN SDA de I2C (QWIIC)
+#define SCL_PIN 7     // >> PIN SCL de I2C (QWIIC)
 
 // ==== CONFIGURACIÓN I2C Y SENSOR ====
 #define I2C_BUS Wire
-constexpr uint32_t I2C_FREQ = 400000UL;            // Bajar a 100000UL si hay ruido en pogo pins
+constexpr uint32_t I2C_FREQ = 400000UL;                               // Bajar a 100000UL si hay ruido en pogo pins
 constexpr uint8_t SENSOR_ADDRESS = DevLab_HX0805C2::kFactoryAddress;  // 0x25 de fábrica
 constexpr uint16_t DEVICE_DELAY = 20;
 constexpr uint32_t DEFAULT_STREAM_INTERVAL_MS = 100UL;
@@ -241,13 +241,13 @@ void processJsonLine(Stream& port, const String& line) {
   String Function = receiveJSON["Function"] | "";
 
   int opc = 0;
-  if (Function == "ping") opc = 1;                                              // {"Function":"ping"}
-  else if (Function == "scan") opc = 2;                                         // {"Function":"scan"}
-  else if (Function == "read_sensor" || Function == "start_vibration") opc = 3; // {"Function":"start_vibration"}
-  else if (Function == "info") opc = 4;                                         // {"Function":"info"}
-  else if (Function == "stop_sensor" || Function == "stop_vibration") opc = 5;  // {"Function":"stop_vibration"}
-  else if (Function == "restart") opc = 8;                                      // {"Function":"restart"}
-  else if (Function == "hardRestart") opc = 9;                                  // {"Function":"hardRestart"}
+  if (Function == "ping") opc = 1;                                               // {"Function":"ping"}
+  else if (Function == "scan") opc = 2;                                          // {"Function":"scan"}
+  else if (Function == "read_sensor" || Function == "start_vibration") opc = 3;  // {"Function":"start_vibration"}
+  else if (Function == "info") opc = 4;                                          // {"Function":"info"}
+  else if (Function == "stop_sensor" || Function == "stop_vibration") opc = 5;   // {"Function":"stop_vibration"}
+  else if (Function == "restart") opc = 8;                                       // {"Function":"restart"}
+  else if (Function == "hardRestart") opc = 9;                                   // {"Function":"hardRestart"}
 
   switch (opc) {
     case 1:
@@ -409,6 +409,9 @@ void pollVibrationStream() {
   }
 
   readErrorCount = 0;
+
+  if (activity.active) sensor.ledOn();
+  else sensor.ledOff();
 
   sendJSON.clear();
   sendJSON["event"] = "vibration";
