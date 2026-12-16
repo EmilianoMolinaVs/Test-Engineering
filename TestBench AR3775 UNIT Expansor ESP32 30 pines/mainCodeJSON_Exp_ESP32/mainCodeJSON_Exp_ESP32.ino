@@ -7,59 +7,43 @@
 #include <ArduinoJson.h>
 #include "Adafruit_HUSB238.h"
 
-// --- IDENTIFICACIÓN DEL MÓDULO (coincidir con EXPECTED_MODULE en frontend) ---
+// --- IDENTIFICACIÓN DEL MÓDULO ---
 constexpr const char* MODULE_NAME = "ESP32 30-pin Expansion Board";
 
-// --- PINES ---
-// UART2
-#define RX2 D4  // GPIO15 como RX
-#define TX2 D5  // GPIO19 como TX
+// ==== DECLARACIÓN DE GPIOS ====
+#define RUN_BUTTON 2  // >> Botón de Arranque
+#define RX2 D4        // >> GPIO15 como RX
+#define TX2 D5        // >> GPIO19 como TX
+#define I2C_SDA 6     // >> GPIO06 SDA de Bus I2C
+#define I2C_SCL 7     // >> GPIO07 SCL de Bus I2C
+#define RELAYCom 20   // >> GPIO de Control de Relevador de USBC a 5V
+#define RELAYA 8      // >> Relevadores de Accionamiento de Fuente
+#define RELAYB 9      // >> GPIO08 en Cortocircuito con el GPIO09
+#define RELAY1 21     // >> Relevadores de Inversión de Polaridad
+#define RELAY2 1      //
+#define RELAY3 14     // >> Relevadores de Cortocircuito
+#define RELAY4 0      //
+#define RELAY11 D0    // >> Relevadores de switcheo de conectores
+#define RELAY22 D1    //
 
-// Botón de Arranque
-#define RUN_BUTTON 4
-
-// Bus I2C (HUSB238 e INA219)
-#define I2C_SDA 6
-#define I2C_SCL 7
-
-// Relevador de puerto COM
-#define RELAYCom 20
-
-// Relevadores de Accionamiento de Fuente
-#define RELAYA 8  // Nota: revisar hardware ("Problema no agarra")
-#define RELAYB 9
-
-// Relevadores de Inversión de Polaridad
-#define RELAY1 21
-#define RELAY2 1
-
-// Relevadores de Cortocircuito
-#define RELAY3 14
-#define RELAY4 0
-
-// Relevadores de switcheo de conectores
-#define RELAY11 D0
-#define RELAY22 D1
-
+// ==== DECLARACIÓN DE VARIABLES GLOBALES ====
 // --- PARÁMETROS DE MEDICIÓN ---
 constexpr float SHUNT_OFFSET_MV = 0.0f;  // Offset en vacío
-constexpr float R_SHUNT         = 0.05f; // Resistencia Shunt = 50 mΩ
-constexpr int   CURRENT_SAMPLES = 10;
-constexpr float CURRENT_MIN_A   = 0.6f;
-constexpr float CURRENT_MAX_A   = 1.1f;
+constexpr float R_SHUNT = 0.05f;         // Resistencia Shunt = 50 mΩ
+constexpr int CURRENT_SAMPLES = 10;
+constexpr float CURRENT_MIN_A = 0.6f;
+constexpr float CURRENT_MAX_A = 1.1f;
 
-// --- OBJETOS DE COMUNICACIÓN Y SENSORES ---
+// ==== DECLARACIÓN DE OBJETOS ====
 HardwareSerial PagWeb(1);  // UART2 hacia interfaz
 Adafruit_HUSB238 husb238;
 Adafruit_INA219 ina219_in(0x40);
 Adafruit_INA219 ina219_out(0x41);
-
-// Buffers JSON
 StaticJsonDocument<256> datosJSON;
 StaticJsonDocument<256> enviarJSON;
 
 // ============================================================================
-// HELPERS DE SALIDA JSON (100% NDJSON en Serial y PagWeb)
+// HELPERS DE SALIDA JSON
 // ============================================================================
 
 void emitJson(const JsonDocument& doc) {
@@ -195,7 +179,7 @@ void handleCommand(const String& rawJson) {
   }
 
   const char* funcPtr = datosJSON["Function"] | "";
-  String fn(funcPtr);
+  String Function(funcPtr);
 
   /*
     Comandos soportados:
@@ -211,48 +195,70 @@ void handleCommand(const String& rawJson) {
     {"Function":"BBoff"}
   */
 
-  if (fn == "info") {
-    sendReady();
-  }
-  else if (fn == "Lectura") {
-    ejecutarLecturaCorriente();
-  }
-  else if (fn == "Fuente ON") {
-    digitalWrite(RELAYA, LOW);
-    digitalWrite(RELAYB, LOW);
-    sendCmdResponse("Fuente ON", "OK");
-  }
-  else if (fn == "Fuente OFF") {
-    // NOTA: Se mantiene LOW igual que en el firmware original; verificar si debe ser HIGH
-    digitalWrite(RELAYA, LOW);
-    digitalWrite(RELAYB, LOW);
-    sendCmdResponse("Fuente OFF", "OK");
-  }
-  else if (fn == "5V") {
-    setHusbVoltage("5V", PD_SRC_5V, "SET 5V");
-  }
-  else if (fn == "12V") {
-    // NOTA: Se mantiene PD_SRC_15V igual que en el firmware original; verificar si debe ser PD_SRC_12V
-    setHusbVoltage("12V", PD_SRC_15V, "SET 15V");
-  }
-  else if (fn == "AAon") {
-    digitalWrite(RELAY11, LOW);
-    sendCmdResponse("AAon", "OK");
-  }
-  else if (fn == "AAoff") {
-    digitalWrite(RELAY11, HIGH);
-    sendCmdResponse("AAoff", "OK");
-  }
-  else if (fn == "BBon") {
-    digitalWrite(RELAY22, LOW);
-    sendCmdResponse("BBon", "OK");
-  }
-  else if (fn == "BBoff") {
-    digitalWrite(RELAY22, HIGH);
-    sendCmdResponse("BBoff", "OK");
-  }
-  else {
-    sendCmdResponse(fn.c_str(), "ERR", "UNKNOWN_FUNCTION");
+  int opc = 0;
+  if (Function == "info") opc = 1;
+  else if (Function == "Lectura") opc = 2;
+  else if (Function == "Fuente ON") opc = 3;
+  else if (Function == "Fuente OFF") opc = 4;
+  else if (Function == "5V") opc = 5;
+  else if (Function == "9V") opc = 6;
+  else if (Function == "AAon") opc = 7;
+  else if (Function == "AAoff") opc = 8;
+  else if (Function = "BBon") opc = 9;
+  else if (Function == "BBoff") opc = 10;
+
+  switch (opc) {
+    case 1:
+      sendReady();
+      break;
+
+    case 2:
+      ejecutarLecturaCorriente();
+      break;
+
+    case 3:
+      digitalWrite(RELAYA, LOW);
+      digitalWrite(RELAYB, LOW);
+      sendCmdResponse("Fuente ON", "OK");
+      break;
+
+    case 4:
+      digitalWrite(RELAYA, HIGH);
+      digitalWrite(RELAYB, HIGH);
+      sendCmdResponse("Fuente OFF", "OK");
+      break;
+
+    case 5:
+      setHusbVoltage("5V", PD_SRC_5V, "SET 5V");
+      break;
+
+    case 6:
+      setHusbVoltage("9V", PD_SRC_9V, "SET 9V");
+      break;
+
+    case 7:
+      digitalWrite(RELAY11, LOW);
+      sendCmdResponse("AAon", "OK");
+      break;
+
+    case 8:
+      digitalWrite(RELAY11, HIGH);
+      sendCmdResponse("AAoff", "OK");
+      break;
+
+    case 9:
+      digitalWrite(RELAY22, LOW);
+      sendCmdResponse("BBon", "OK");
+      break;
+
+    case 10:
+      digitalWrite(RELAY22, HIGH);
+      sendCmdResponse("BBoff", "OK");
+      break;
+
+    default:
+      sendCmdResponse(Function.c_str(), "ERR", "UNKNOWN_FUNCTION");
+      break;
   }
 }
 
@@ -265,21 +271,13 @@ void setup() {
   PagWeb.begin(115200, SERIAL_8N1, RX2, TX2);
 
   initRelays();
-
-  sendLog("info", "UART0 listo (USB)");
-  sendLog("info", "UART2 iniciado");
-
   Wire.begin(I2C_SDA, I2C_SCL);
 
-  if (husb238.begin(HUSB238_I2CADDR_DEFAULT, &Wire)) {
-    sendLog("info", "HUSB238 initialized successfully");
-  } else {
+  if (!husb238.begin(HUSB238_I2CADDR_DEFAULT, &Wire)) {
     sendLog("error", "Couldn't find HUSB238, check wiring");
   }
 
-  if (ina219_out.begin(&Wire)) {
-    sendLog("info", "INA219_OUT (0x41) initialized successfully");
-  } else {
+  if (!ina219_out.begin(&Wire)) {
     sendLog("warn", "Couldn't find INA219_OUT (0x41)");
   }
 
