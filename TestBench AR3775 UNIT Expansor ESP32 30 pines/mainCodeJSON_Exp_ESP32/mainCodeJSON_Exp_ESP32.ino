@@ -7,13 +7,18 @@
 #include <ArduinoJson.h>
 #include "Adafruit_HUSB238.h"
 
-// Pines para UART2 (puedes reasignarlos)
+// --- IDENTIFICACIÓN DEL MÓDULO (coincidir con EXPECTED_MODULE en frontend) ---
+constexpr const char* MODULE_NAME = "ESP32 30-pin Expansion Board";
+
+// --- PINES ---
+// UART2
 #define RX2 D4  // GPIO15 como RX
 #define TX2 D5  // GPIO19 como TX
 
-#define RUN_BUTTON 4  // Botón de Arranque
+// Botón de Arranque
+#define RUN_BUTTON 4
 
-// Pines para comunicación I2C con el sensor de corriente
+// Bus I2C (HUSB238 e INA219)
 #define I2C_SDA 6
 #define I2C_SCL 7
 
@@ -21,10 +26,10 @@
 #define RELAYCom 20
 
 // Relevadores de Accionamiento de Fuente
-#define RELAYA 8  //Problema no agarra
+#define RELAYA 8  // Nota: revisar hardware ("Problema no agarra")
 #define RELAYB 9
 
-// Relevadores de Inv Polaridad
+// Relevadores de Inversión de Polaridad
 #define RELAY1 21
 #define RELAY2 1
 
@@ -32,54 +37,74 @@
 #define RELAY3 14
 #define RELAY4 0
 
-// Relevador de switcheo conectores
+// Relevadores de switcheo de conectores
 #define RELAY11 D0
 #define RELAY22 D1
 
-// Comunicación UART Creación Objeto
-HardwareSerial PagWeb(1);  // Crear objeto para UART2 en PULSAR como PagWeb
+// --- PARÁMETROS DE MEDICIÓN ---
+constexpr float SHUNT_OFFSET_MV = 0.0f;  // Offset en vacío
+constexpr float R_SHUNT         = 0.05f; // Resistencia Shunt = 50 mΩ
+constexpr int   CURRENT_SAMPLES = 10;
+constexpr float CURRENT_MIN_A   = 0.6f;
+constexpr float CURRENT_MAX_A   = 1.1f;
 
+// --- OBJETOS DE COMUNICACIÓN Y SENSORES ---
+HardwareSerial PagWeb(1);  // UART2 hacia interfaz
 Adafruit_HUSB238 husb238;
-String cmd = "";
-
-// Comunicación I2C
-TwoWire I2CBus = TwoWire(0);
 Adafruit_INA219 ina219_in(0x40);
-Adafruit_INA219 ina219_out(0x41);  //41
+Adafruit_INA219 ina219_out(0x41);
 
-const float shuntOffset_mV = 0.0;  // Offset en vacío para lectura inicial
-const float R_SHUNT = 0.05;        // Resistencia Shunt = 50 mΩ
-float corrienteSensor = 0;         // Variable de lectura de corriente con el sensor
+// Buffers JSON
+StaticJsonDocument<256> datosJSON;
+StaticJsonDocument<256> enviarJSON;
 
-// JSON para recibir datos
-String JSON;                        // Variable que recibe al JSON en crudo de PagWeb
-StaticJsonDocument<200> datosJSON;  // Usa StaticJsonDocument para fijar tamaño
+// ============================================================================
+// HELPERS DE SALIDA JSON (100% NDJSON en Serial y PagWeb)
+// ============================================================================
 
-// JSON para enviar datos
-String JSONCorriente;
-StaticJsonDocument<200> enviarJSON;
+void emitJson(const JsonDocument& doc) {
+  serializeJson(doc, Serial);
+  Serial.println();
+  serializeJson(doc, PagWeb);
+  PagWeb.println();
+}
 
-void setup() {
+void sendLog(const char* level, const char* msg) {
+  enviarJSON.clear();
+  enviarJSON["log"] = msg;
+  enviarJSON["level"] = level;
+  emitJson(enviarJSON);
+}
 
-  // Iniciar UART0 (USB) para depuración
-  Serial.begin(115200);
-  Serial.println("UART0 listo (USB)");
+void sendReady() {
+  enviarJSON.clear();
+  enviarJSON["System"] = "Ready";
+  enviarJSON["Module"] = MODULE_NAME;
+  emitJson(enviarJSON);
+}
 
-  // Iniciar UART2 en los pines seleccionados
-  PagWeb.begin(115200, SERIAL_8N1, RX2, TX2);
-  Serial.println("UART2 iniciado en RX=9, TX=8");
-
-  Wire.begin(I2C_SDA, I2C_SCL);
-
-  // Initialize the HUSB238
-  if (husb238.begin(HUSB238_I2CADDR_DEFAULT, &Wire)) {
-    Serial.println("HUSB238 initialized successfully.");
-  } else {
-    Serial.println("Couldn't find HUSB238, check your wiring?");
-    //while (1)
+void sendCmdResponse(const char* cmd, const char* status, const char* detail = nullptr) {
+  enviarJSON.clear();
+  enviarJSON["cmd"] = cmd;
+  enviarJSON["status"] = status;
+  if (detail != nullptr) {
+    enviarJSON["detail"] = detail;
   }
+  emitJson(enviarJSON);
+}
 
-  // Configurar pines de relés como salida
+// ============================================================================
+// HELPERS DE HARDWARE
+// ============================================================================
+
+void setSafetyRelaysOff() {
+  digitalWrite(RELAY1, HIGH);
+  digitalWrite(RELAY2, HIGH);
+  digitalWrite(RELAY3, HIGH);
+  digitalWrite(RELAY4, HIGH);
+}
+
+void initRelays() {
   pinMode(RELAYCom, OUTPUT);
   pinMode(RELAYA, OUTPUT);
   pinMode(RELAYB, OUTPUT);
@@ -87,221 +112,205 @@ void setup() {
   pinMode(RELAY2, OUTPUT);
   pinMode(RELAY3, OUTPUT);
   pinMode(RELAY4, OUTPUT);
-
   pinMode(RELAY11, OUTPUT);
   pinMode(RELAY22, OUTPUT);
-
   pinMode(RUN_BUTTON, INPUT_PULLDOWN);
 
-  // Apagar todos los relés al inicio (HIGH = apagado)
+  // Estado seguro inicial
   digitalWrite(RELAYCom, LOW);
   digitalWrite(RELAYA, LOW);
   digitalWrite(RELAYB, LOW);
-  digitalWrite(RELAY1, HIGH);
-  digitalWrite(RELAY2, HIGH);
-  digitalWrite(RELAY3, HIGH);
-  digitalWrite(RELAY4, HIGH);
-
+  setSafetyRelaysOff();
   digitalWrite(RELAY11, HIGH);
   digitalWrite(RELAY22, HIGH);
-
-  sendJSON["System"] = "Ready";
-  sendJSON["Module"] = "ESP32 30-pin Expansion Board";
-
-  serializeJson(sendJSON, Serial);
-  Serial.println();
-  serializeJson(sendJSON, PagWeb);
-  PagWeb.println();
 }
 
+float medirCorriente() {
+  float shunt_mV = ina219_out.getShuntVoltage_mV() - SHUNT_OFFSET_MV;
+  float shunt_V = shunt_mV / 1000.0f;
+  return shunt_V / R_SHUNT;
+}
+
+void setHusbVoltage(const char* cmdName, HUSB238_PDSelection sel, const char* label) {
+  if (husb238.isVoltageDetected(sel)) {
+    husb238.selectPD(sel);
+    husb238.requestPD();
+    sendCmdResponse(cmdName, "OK", label);
+  } else {
+    sendCmdResponse(cmdName, "ERR", "UNAVAILABLE");
+  }
+}
+
+void ejecutarLecturaCorriente() {
+  digitalWrite(RELAYA, LOW);
+  digitalWrite(RELAYB, LOW);
+  delay(50);
+
+  sendLog("info", "Lectura de corriente a la salida");
+
+  float valueMax = 0.0f;
+
+  for (int i = 0; i < CURRENT_SAMPLES; i++) {
+    float valorActual = medirCorriente();
+
+    enviarJSON.clear();
+    enviarJSON["type"] = "sample";
+    enviarJSON["index"] = i + 1;
+    enviarJSON["current_A"] = serialized(String(valorActual, 3));
+    emitJson(enviarJSON);
+
+    if (valorActual > valueMax) {
+      valueMax = valorActual;
+    }
+    delay(50);
+  }
+
+  const bool isOk = (fabs(valueMax) > CURRENT_MIN_A && fabs(valueMax) < CURRENT_MAX_A);
+
+  enviarJSON.clear();
+  enviarJSON["cmd"] = "Lectura";
+  enviarJSON["status"] = isOk ? "OK" : "Fail";
+  enviarJSON["meas"] = String(valueMax, 2) + " A";
+  enviarJSON["nominal_A"] = serialized(String(valueMax, 3));
+  emitJson(enviarJSON);
+}
+
+// ============================================================================
+// DESPACHADOR DE COMANDOS JSON
+// ============================================================================
+
+void handleCommand(const String& rawJson) {
+  if (rawJson.length() == 0) return;
+
+  datosJSON.clear();
+  DeserializationError error = deserializeJson(datosJSON, rawJson);
+
+  if (error) {
+    enviarJSON.clear();
+    enviarJSON["level"] = "error";
+    enviarJSON["log"] = "Error de JSON";
+    enviarJSON["detail"] = error.c_str();
+    emitJson(enviarJSON);
+    return;
+  }
+
+  const char* funcPtr = datosJSON["Function"] | "";
+  String fn(funcPtr);
+
+  /*
+    Comandos soportados:
+    {"Function":"info"}
+    {"Function":"Lectura"}
+    {"Function":"Fuente ON"}
+    {"Function":"Fuente OFF"}
+    {"Function":"5V"}
+    {"Function":"12V"}
+    {"Function":"AAon"}
+    {"Function":"AAoff"}
+    {"Function":"BBon"}
+    {"Function":"BBoff"}
+  */
+
+  if (fn == "info") {
+    sendReady();
+  }
+  else if (fn == "Lectura") {
+    ejecutarLecturaCorriente();
+  }
+  else if (fn == "Fuente ON") {
+    digitalWrite(RELAYA, LOW);
+    digitalWrite(RELAYB, LOW);
+    sendCmdResponse("Fuente ON", "OK");
+  }
+  else if (fn == "Fuente OFF") {
+    // NOTA: Se mantiene LOW igual que en el firmware original; verificar si debe ser HIGH
+    digitalWrite(RELAYA, LOW);
+    digitalWrite(RELAYB, LOW);
+    sendCmdResponse("Fuente OFF", "OK");
+  }
+  else if (fn == "5V") {
+    setHusbVoltage("5V", PD_SRC_5V, "SET 5V");
+  }
+  else if (fn == "12V") {
+    // NOTA: Se mantiene PD_SRC_15V igual que en el firmware original; verificar si debe ser PD_SRC_12V
+    setHusbVoltage("12V", PD_SRC_15V, "SET 15V");
+  }
+  else if (fn == "AAon") {
+    digitalWrite(RELAY11, LOW);
+    sendCmdResponse("AAon", "OK");
+  }
+  else if (fn == "AAoff") {
+    digitalWrite(RELAY11, HIGH);
+    sendCmdResponse("AAoff", "OK");
+  }
+  else if (fn == "BBon") {
+    digitalWrite(RELAY22, LOW);
+    sendCmdResponse("BBon", "OK");
+  }
+  else if (fn == "BBoff") {
+    digitalWrite(RELAY22, HIGH);
+    sendCmdResponse("BBoff", "OK");
+  }
+  else {
+    sendCmdResponse(fn.c_str(), "ERR", "UNKNOWN_FUNCTION");
+  }
+}
+
+// ============================================================================
+// SETUP & LOOP
+// ============================================================================
+
+void setup() {
+  Serial.begin(115200);
+  PagWeb.begin(115200, SERIAL_8N1, RX2, TX2);
+
+  initRelays();
+
+  sendLog("info", "UART0 listo (USB)");
+  sendLog("info", "UART2 iniciado");
+
+  Wire.begin(I2C_SDA, I2C_SCL);
+
+  if (husb238.begin(HUSB238_I2CADDR_DEFAULT, &Wire)) {
+    sendLog("info", "HUSB238 initialized successfully");
+  } else {
+    sendLog("error", "Couldn't find HUSB238, check wiring");
+  }
+
+  if (ina219_out.begin(&Wire)) {
+    sendLog("info", "INA219_OUT (0x41) initialized successfully");
+  } else {
+    sendLog("warn", "Couldn't find INA219_OUT (0x41)");
+  }
+
+  sendReady();
+}
 
 void loop() {
-
+  // Arranque por botonera física
   if (digitalRead(RUN_BUTTON) == HIGH) {
     delay(200);
-    enviarJSON.clear();  // Limpia cualquier dato previo
-
     if (digitalRead(RUN_BUTTON) == LOW) {
-      Serial.println("Arranque por botonera");
-      enviarJSON["Run"] = "OK";           // Envio de corriente JSON para corto
-      serializeJson(enviarJSON, Serial);  // Envío de datos por JSON a la PagWeb
-      Serial.println();
+      enviarJSON.clear();
+      enviarJSON["Run"] = "OK";
+      emitJson(enviarJSON);
     }
   }
 
-
-  //  Accionamiento desde PagWeb
+  // Comandos desde Serial (USB)
   if (Serial.available()) {
-
-    JSON = Serial.readStringUntil('\n');  // Leer hasta newline (JSON en crudo)
-
-    // Deserializa el JSON y guarda la información en datosJSON
-    DeserializationError error = deserializeJson(datosJSON, JSON);
-
-    if (!error) {  // Si no hay error de comunicación, EJECUTA
-
-      String Function = datosJSON["Function"];  // Function es la variable de interés del JSON
-
-      int opc = 0;  // Variable de switcheo
-
-      // Llaves JSON de Ejecución de pruebas
-      if (Function == "Lectura") opc = 1;
-      else if (Function == "Fuente ON") opc = 2;
-      else if (Function == "Fuente OFF") opc = 3;
-
-      else if (Function == "5V") opc = 4;
-      else if (Function == "12V") opc = 5;
-      else if (Function == "AAon") opc = 6;
-      else if (Function == "AAoff") opc = 7;
-      else if (Function == "BBon") opc = 8;
-      else if (Function == "BBoff") opc = 9;
-
-      else if (Function == "info") opc = 15;
-
-      /*
-      {"Function":"Lectura"}
-      {"Function":"Fuente ON"}
-      {"Function":"Fuente OFF"}
-      {"Function":"5V"}
-      {"Function":"12V"}
-      {"Function":"AAon"}
-      {"Function":"AAoff"}
-      {"Function":"BBon"}
-      {"Function":"BBoff"}
-      */
-
-      switch (opc) {
-
-        // Lectura de corriente
-        case 1:
-          digitalWrite(RELAYA, LOW);
-          digitalWrite(RELAYB, LOW);
-          delay(50);
-          Serial.println("Lectura de corriente a la salida");
-          enviarJSON.clear();  // Limpia cualquier dato previo
-
-          float valueMax;
-
-          for (int i = 0; i < 10; i++) {
-            float valorActual = medirCorriente();
-            Serial.println("Medición: " + String(valorActual) + " A");
-
-            if (valorActual > valueMax) {
-              valueMax = valorActual;
-            }
-            delay(50);
-          }
-
-          Serial.print("Corriente nominal: ");
-          Serial.print(valueMax, 3);
-          Serial.println(" A");
-
-          if (fabs(valueMax) > 0.6 && fabs(valueMax) < 1.1) {
-            enviarJSON["status"] = "OK";
-          } else {
-            enviarJSON["status"] = "Fail";
-          }
-
-          JSONCorriente = String(valueMax, 2) + " A";  // Empaquetamiento
-          enviarJSON["meas"] = JSONCorriente;          // Envio de corriente JSON para corto
-          serializeJson(enviarJSON, PagWeb);           // Envío de datos por JSON a la PagWeb
-          PagWeb.println();                            // Salto de línea para delimitar
-          break;
-
-        case 2:
-          digitalWrite(RELAYA, LOW);  // Activo
-          digitalWrite(RELAYB, LOW);  // Activo
-          break;
-
-        case 3:
-          digitalWrite(RELAYA, LOW);
-          digitalWrite(RELAYB, LOW);
-          break;
-
-        case 4:
-          {
-            HUSB238_PDSelection sel;
-            sel = PD_SRC_5V;
-            if (husb238.isVoltageDetected(sel)) {
-              husb238.selectPD(sel);
-              husb238.requestPD();
-              Serial.println("OK:SET 5V");
-            } else {
-              Serial.println("ERR:UNAVAILABLE");
-            }
-            break;
-          }
-
-        case 5:
-          {
-            HUSB238_PDSelection sel;
-            sel = PD_SRC_15V;
-            if (husb238.isVoltageDetected(sel)) {
-              husb238.selectPD(sel);
-              husb238.requestPD();
-              Serial.println("OK:SET 15V");
-            } else {
-              Serial.println("ERR:UNAVAILABLE");
-            }
-            break;
-          }
-
-        case 6:
-          digitalWrite(RELAY11, LOW);
-          digitalWrite(RELAY11, LOW);
-          break;
-
-        case 7:
-          digitalWrite(RELAY11, HIGH);
-          digitalWrite(RELAY11, HIGH);
-          break;
-
-        case 8:
-          digitalWrite(RELAY22, LOW);
-          digitalWrite(RELAY22, LOW);
-          break;
-
-        case 9:
-          digitalWrite(RELAY22, HIGH);
-          digitalWrite(RELAY22, HIGH);
-          break;
-
-        case 15:
-          sendJSON.clear();
-          break;
-      }
-    }
-
-    else {
-      Serial.print("Error de JSON: ");
-      Serial.println(error.c_str());
-    }
+    String raw = Serial.readStringUntil('\n');
+    raw.trim();
+    handleCommand(raw);
   }
-
-
-  // Falso contacto
+  // Comandos desde PagWeb (UART2)
+  else if (PagWeb.available()) {
+    String raw = PagWeb.readStringUntil('\n');
+    raw.trim();
+    handleCommand(raw);
+  }
+  // Protección contra falso contacto
   else {
-    digitalWrite(RELAY1, HIGH);
-    digitalWrite(RELAY2, HIGH);
-    digitalWrite(RELAY3, HIGH);
-    digitalWrite(RELAY4, HIGH);
+    setSafetyRelaysOff();
   }
-}  // void loop()
-
-
-// ## DECLARACIÓN DE FUNCIONES ##
-
-// ==== Medición INA219 ====
-float medirCorriente() {
-
-  float shunt_mV = ina219_out.getShuntVoltage_mV();
-  float bus_V = ina219_out.getBusVoltage_V();
-
-  shunt_mV -= shuntOffset_mV;
-  float shunt_V = shunt_mV / 1000.0;
-  float current_A = shunt_V / R_SHUNT;  // Corriente de interés
-  float load_V = bus_V + shunt_V;
-  float power_W = load_V * current_A;
-
-  return current_A;
 }
