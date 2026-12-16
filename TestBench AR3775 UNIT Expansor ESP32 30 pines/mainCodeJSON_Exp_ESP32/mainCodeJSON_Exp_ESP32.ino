@@ -104,6 +104,14 @@ void setup() {
 
   digitalWrite(RELAY11, HIGH);
   digitalWrite(RELAY22, HIGH);
+
+  sendJSON["System"] = "Ready";
+  sendJSON["Module"] = "ESP32 30-pin Expansion Board";
+
+  serializeJson(sendJSON, Serial);
+  Serial.println();
+  serializeJson(sendJSON, PagWeb);
+  PagWeb.println();
 }
 
 
@@ -147,6 +155,8 @@ void loop() {
       else if (Function == "AAoff") opc = 7;
       else if (Function == "BBon") opc = 8;
       else if (Function == "BBoff") opc = 9;
+
+      else if (Function == "info") opc = 15;
 
       /*
       {"Function":"Lectura"}
@@ -254,6 +264,10 @@ void loop() {
         case 9:
           digitalWrite(RELAY22, HIGH);
           digitalWrite(RELAY22, HIGH);
+          break;
+
+        case 15:
+          sendJSON.clear();
           break;
       }
     }
