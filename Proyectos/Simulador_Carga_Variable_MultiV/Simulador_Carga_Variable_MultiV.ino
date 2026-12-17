@@ -37,8 +37,8 @@ constexpr const char* MODULE_NAME = "Variable Load Simulator";
 constexpr uint32_t SERIAL_BAUD = 115200;
 
 // --- SIMULATED MEASUREMENT PROFILES ---
-constexpr float SIM_VOLTAGES[] = { 4.5f, 4.5f, 13.0f };
-constexpr float SIM_CURRENTS[] = { 0.7f, 0.7f, 0.7f };
+constexpr float SIM_VOLTAGES[] = { 4.5f, 4.5f, 4.5f };
+constexpr float SIM_CURRENTS[] = { 0.5f, 0.5f, 0.5f };
 
 constexpr size_t VOLT_COUNT = sizeof(SIM_VOLTAGES) / sizeof(SIM_VOLTAGES[0]);
 constexpr size_t CURR_COUNT = sizeof(SIM_CURRENTS) / sizeof(SIM_CURRENTS[0]);
