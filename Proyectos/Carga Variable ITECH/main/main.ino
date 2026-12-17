@@ -1,29 +1,44 @@
 /*
- * ============================================================================
- * FIRMWARE: PUENTE MODBUS ITECH LOAD - PULSAR C6
- * ============================================================================
- * 
- * DESCRIPCIÓN:
- * Este firmware actúa como puente de comunicación entre una tarjeta Pulsar C6
- * y cargas variables ITECH. Permite controlar modos de operación específicos:
- * - Dinámico (DYN): Alterna entre dos valores de corriente en intervalos
- * - Lista (LIST): Ejecuta una secuencia de pasos de corriente programados
- * 
- * CONEXIONES:
- * - USB (Serial Nativo) <-> PC (Control del firmware)
- * - GPIO 4 (RX1/DB9) <-> Carga ITECH
- * - GPIO 5 (TX1/DB9) <-> Carga ITECH
- * - Baudrate: 9600 bps (ambas comunicaciones)
- * 
- * FLUJO GENERAL:
- * PC envía JSON -> Pulsar procesa -> Configura carga ITECH -> Entrega respuesta JSON
- * 
- * ============================================================================
+- ============================================================================
+- FIRMWARE: PUENTE MODBUS / SCPI ITECH LOAD - PULSAR C6
+- ============================================================================
+-
+- DESCRIPCIÓN:
+- Este firmware actúa como puente de comunicación entre una tarjeta Pulsar C6
+- y cargas variables ITECH. Permite controlar modos de operación específicos:
+- - Dinámico (DYN): Alterna entre dos valores de corriente en intervalos
+- - Lista (LIST): Ejecuta una secuencia de pasos de corriente programados
+- - Validación (info): Responde con la clave estándar de validación de firmware
+-
+- CONEXIONES:
+- - USB (Serial Nativo) <-> PC (Control del firmware)
+- - GPIO 4 (RX1/DB9) <-> Carga ITECH
+- - GPIO 5 (TX1/DB9) <-> Carga ITECH
+- - Baudrate: 9600 bps (ambas comunicaciones)
+-
+- COMANDOS JSON ADMITIDOS:
+- - {"Function":"info"} o {"Funcion":"info"} -> {"System":"Ready","Module":"..."}
+- - {"Funcion":"ping"}                       -> {"debug":"ping - pong"}
+- - {"Funcion":"LIST"|"DYN","Config":{...}}  -> Configura modo y confirma
+- - {"Funcion":"Other","Start":"Read"}       -> {"medicion":"V;I;P"}
+- - {"Funcion":"Other","Start":"CFG_ON"}     -> Activa carga / ejecuta lista
+- - {"Funcion":"Other","Start":"CFG_OFF"}    -> Desactiva carga y limpia modos
+-
+- FLUJO GENERAL:
+- PC envía JSON -> Pulsar procesa -> Configura carga ITECH -> Entrega respuesta JSON
+-
+- ============================================================================
  */
 
 #include <Arduino.h>
 #include <HardwareSerial.h>
 #include <ArduinoJson.h>
+
+// ============================================================================
+// IDENTIFICACIÓN DEL MÓDULO (VALIDACIÓN DE FIRMWARE)
+// ============================================================================
+// Debe coincidir con EXPECTED_MODULE configurado en el frontend para la carga
+constexpr const char* MODULE_NAME = "Variable Load ITECH";
 
 // ============================================================================
 // CONFIGURACIÓN DE PINES UART PARA CARGA ITECH
@@ -59,31 +74,32 @@ bool runDynamic = false;           // Bandera: ¿está el modo dinámico activo?
 int numSamples = 1;  // Número de muestras para medición
 
 // ============================================================================
+// FUNCIÓN: sendReady()
+// ============================================================================
+// PROPÓSITO:
+// Emite la trama JSON de validación de firmware esperada por el TestBench.
+// Respuesta: {"System":"Ready","Module":"Variable Load ITECH"}
+// ============================================================================
+void sendReady() {
+  StaticJsonDocument<128> res;
+  res["System"] = "Ready";
+  res["Module"] = MODULE_NAME;
+  serializeJson(res, Serial);
+  Serial.println();
+}
+
+// ============================================================================
 // FUNCIÓN: sendSCPI()
 // ============================================================================
 // PROPÓSITO:
-// Envía comandos SCPI (Standar Commands for Programmable Instruments) a la
+// Envía comandos SCPI (Standard Commands for Programmable Instruments) a la
 // carga ITECH por comunicación serial UART1. El delay de 45ms permite que
 // la carga procese el comando antes de enviar el siguiente.
-//
-// PARÁMETROS:
-// - cmd: Comando SCPI a enviar (ejemplo: "FUNC CURRent", "INP 1")
-//
-// RESPUESTA:
-// No retorna respuesta directa. La carga responde en el buffer ITECH.
-//
-// EJEMPLOS:
-// - sendSCPI("INP 1");              // Activar entrada (carga ON)
-// - sendSCPI("INP 0");              // Desactivar entrada (carga OFF)
-// - sendSCPI("CURRent 5.5");        // Establecer corriente a 5.5 A
-// - sendSCPI("MEAS:VOLT?;CURR?");   // Solicitar mediciones
 // ============================================================================
 void sendSCPI(String cmd) {
   ITECH.println(cmd);
   delay(45);  // Esperar que la carga ITECH procese el comando
 }
-
-
 
 // ============================================================================
 // FUNCIÓN: takeMeasurements()
@@ -91,25 +107,6 @@ void sendSCPI(String cmd) {
 // PROPÓSITO:
 // Lee mediciones instantáneas de la carga ITECH: tensión, corriente y potencia.
 // Formato de salida: "V;I;P" con 3 decimales de precisión.
-//
-// PROCESO INTERNO:
-// 1. Solicita a la carga: MEAS:VOLT?;CURR?;POW? (voltaje, corriente, potencia)
-// 2. Espera respuesta máximo 300ms
-// 3. Procesa la respuesta y la formatea a JSON
-// 4. Envía al PC por USB el resultado
-//
-// RESPUESTA TÍPICA:
-// {
-//   "medicion": "12.345;2.890;35.678"
-//          └─────────────────────────
-//               ↓         ↓       ↓
-//            Voltios Amperios Watios
-// }
-//
-// NOTAS:
-// - Usa sscanf para robustez contra diferentes formatos de la carga
-// - Si falla el parseo, reemplaza tabuladores por punto y coma
-// - Precisión: 3 decimales (ejemplo: 12.345 V)
 // ============================================================================
 void takeMeasurements() {
   DynamicJsonDocument res(512);
@@ -148,8 +145,6 @@ void takeMeasurements() {
   Serial.println();
 }
 
-
-
 // ============================================================================
 // FUNCIÓN: configLoad()
 // ============================================================================
@@ -157,25 +152,6 @@ void takeMeasurements() {
 // Configura la carga ITECH en modo LISTA o DINÁMICO según los parámetros
 // recibidos en el JSON. Prepara las variables internas y envía comandos SCPI
 // iniciales a la carga.
-//
-// PARÁMETROS:
-// - funcion: "LIST" (lista de pasos) o "DYN" (dinámico alternancia)
-// - res: JsonVariant con los datos de "Config.Resolution"
-// - range: JsonVariant con los datos de "Config.Range"
-//
-// COMPORTAMIENTO INTERNO:
-//
-// --> MODO LIST:
-//     Recibe: totalSteps, stepCurrent, stepDuration
-//     Genera: Array softwareList con pasos escalados (1×current, 2×current, ...)
-//     Ejemplo: 2 pasos con 5A cada uno = [5A, 10A]
-//
-// --> MODO DYN:
-//     Recibe: corrienteA, tiempoA_seg, corrienteB, tiempoB_seg
-//     Convierte tiempos de segundos a milisegundos
-//     Configura alternancia entre dos valores
-//
-// RESPUESTA: No entrega respuesta JSON directa en esta función
 // ============================================================================
 void configLoad(String funcion, JsonVariant res, JsonVariant range) {
   // Comandos iniciales comunes a ambos modos
@@ -226,34 +202,12 @@ void configLoad(String funcion, JsonVariant res, JsonVariant range) {
   }
 }
 
-
-
 // ============================================================================
 // FUNCIÓN: runSoftwareList()
 // ============================================================================
 // PROPÓSITO:
 // Ejecuta secuencialmente todos los pasos de la lista previamente configurada.
 // Aplica cada corriente y espera el tiempo especificado antes de pasar al siguiente.
-//
-// PROCESO:
-// 1. Activar entrada (INP 1) → Carga ITECH comienza a conducir corriente
-// 2. Para cada paso:
-//    - Establecer corriente
-//    - Esperar duración (en segundos)
-// 3. Al finalizar: desactivar entrada (INP 0) → Carga OFF
-// 4. Enviar JSON de confirmación al PC
-//
-// RESPUESTA:
-// {"DEBUG":"LIST finalizado"}
-//
-// EJEMPLO DE EJECUCIÓN:
-// Si la lista tiene 2 pasos: [5A/1seg, 10A/2seg]
-// Resultado:
-// - Activar carga
-// - Aplicar 5A durante 1 segundo
-// - Aplicar 10A durante 2 segundos
-// - Desactivar carga
-// - Enviar: {"DEBUG":"LIST finalizado"}
 // ============================================================================
 void runSoftwareList() {
   sendSCPI("INP 1");  // Activar carga (comienza a conducir corriente)
@@ -269,8 +223,6 @@ void runSoftwareList() {
   Serial.println("{\"DEBUG\":\"LIST finalizado\"}");  // Confirmación al PC
 }
 
-
-
 void serialDebug(String str) {
   str.replace("\"", "\\\"");  // Escapa comillas para JSON válido
   Serial.println("{\"debug\": \"" + str + "\"}");
@@ -279,36 +231,19 @@ void serialDebug(String str) {
 // ============================================================================
 // SETUP: Inicialización del sistema
 // ============================================================================
-// Se ejecuta una sola vez al encender o resetear la Pulsar C6
-//
-// INICIALIZACIONES:
 // 1. Serial (USB) @9600 bps: Comunicación con PC
 // 2. ITECH (UART1) @9600 bps en GPIO 4/5: Comunicación con carga
-// 3. Envía JSON "System:Ready" para confirmar que está listo
+// 3. Envía JSON de validación Ready/Module para confirmar inicialización
 // ============================================================================
 void setup() {
   Serial.begin(9600);                       // Inicializar Serial USB para PC
   ITECH.begin(9600, SERIAL_8N1, RX1, TX1);  // Inicializar UART1 para carga
   delay(100);
-  Serial.println("{\"System\":\"CV ITECH Ready\"}");  // Confirmación de inicialización
+  sendReady();                              // Confirmación de inicialización estándar
 }
 
 // ============================================================================
 // LOOP: Bucle principal (se ejecuta continuamente)
-// ============================================================================
-// RESPONSABILIDADES:
-// 1. Actualizar modo DINÁMICO: alterna entre corrienteA y corrienteB
-// 2. Procesar comandos JSON recibidos del PC (Serial USB)
-// 3. Ejecutar acciones según el comando: activar, desactivar, medir, etc.
-//
-// FLUJO:
-// ┌─────────────────────────────────────────────────────────────┐
-// │ 1. Si modo DYN activo → Actualizar alternancia de corriente │
-// │ 2. Si hay JSON en Serial → Procesar comando                  │
-// │    - Extraer: Funcion, Config, Start, Range                 │
-// │    - Ejecutar acción correspondiente                          │
-// │    - Enviar respuesta JSON al PC                             │
-// └─────────────────────────────────────────────────────────────┘
 // ============================================================================
 void loop() {
   // ========== ACTUALIZACIÓN MODO DINÁMICO ==========
@@ -335,27 +270,24 @@ void loop() {
 
     // Si el JSON se parsea correctamente
     if (!error) {
-      String funcion = doc["Funcion"] | "";  // Extraer "Funcion"
-      String start = doc["Start"] | "";      // Extraer "Start"
+      String funcEn = doc["Function"] | "";  // Clave estándar de useFirmwareValidator
+      String funcEs = doc["Funcion"] | "";   // Clave del protocolo de carga
+      String start  = doc["Start"] | "";     // Extraer "Start"
 
-      if (funcion == "ping") {
+      // ===== COMANDO: Validación de firmware =====
+      if (funcEn == "info" || funcEs == "info") {
+        sendReady();
+      }
+      // ===== COMANDO: Ping de prueba =====
+      else if (funcEs == "ping") {
         serialDebug("ping - pong");
       }
-
       // ===== COMANDOS: Configurar LIST o DYN =====
-      if (funcion == "LIST" || funcion == "DYN") {
-        configLoad(funcion, doc["Config"]["Resolution"], doc["Config"]["Range"]);
+      else if (funcEs == "LIST" || funcEs == "DYN") {
+        configLoad(funcEs, doc["Config"]["Resolution"], doc["Config"]["Range"]);
         Serial.print("{\"CONF\":\"");
-        Serial.print(funcion);
+        Serial.print(funcEs);
         Serial.println("\",\"response\":true}");
-
-        // Si Start es "CFG_ON": ejecutar inmediatamente
-        /*
-        if (start == "CFG_ON") {
-          if (funcion == "LIST") runSoftwareList();
-          else if (funcion == "DYN") sendSCPI("INP 1"); // Activar carga
-        }
-        */
       }
       // ===== COMANDO: Leer mediciones =====
       else if (start == "Read") {
